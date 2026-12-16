@@ -5,11 +5,22 @@ load_dotenv()
 
 APP_NAME = os.getenv("APP_NAME", "Yojana Sahayak API")
 ENVIRONMENT = os.getenv("ENVIRONMENT", "development")
+
+_raw_origins = os.getenv("ALLOWED_ORIGINS", "*")
+ALLOWED_ORIGINS = [o.strip() for o in _raw_origins.split(",") if o.strip()] or ["*"]
+
+DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
 SQLITE_DB_PATH = os.getenv("SQLITE_DB_PATH", "yojana_local.db")
+
+SUPABASE_URL = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
+SUPABASE_SERVICE_KEY = os.getenv("SUPABASE_SERVICE_KEY", "").strip()
 UPLOAD_DIR = os.getenv("UPLOAD_DIR", "uploads")
-AGENT_PIN = os.getenv("AGENT_PIN", "1234")
-SUPABASE_URL = os.getenv("SUPABASE_URL", "")
-SUPABASE_SERVICE_KEY = os.getenv("SUPABASE_SERVICE_KEY", "")
+
+JWT_SECRET = os.getenv("JWT_SECRET", "dev-only-insecure-secret-change-me-in-prod")
+JWT_EXPIRE_MINUTES = int(os.getenv("JWT_EXPIRE_MINUTES", "720"))
+DEFAULT_AGENT_PHONE = os.getenv("DEFAULT_AGENT_PHONE", "9999999999")
+DEFAULT_AGENT_PASSWORD = os.getenv("DEFAULT_AGENT_PASSWORD", "ChangeMe@123")
+ADMIN_CRON_KEY = os.getenv("ADMIN_CRON_KEY", "dev-admin-cron-key")
 
 MERCHANT_UPI_ID = os.getenv("MERCHANT_UPI_ID", "your-upi-id@okicici")
 MERCHANT_NAME = os.getenv("MERCHANT_NAME", "Yojana Sahayak")

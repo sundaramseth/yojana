@@ -1,89 +1,102 @@
--- Yojana Sahayak — Supabase PostgreSQL Schema (Free Tier)
+-- Yojana Sahayak — Production Supabase PostgreSQL Schema (Milestone 1)
 -- Run this in Supabase SQL Editor (https://supabase.com -> SQL Editor)
 
 create extension if not exists "pgcrypto";
 
--- 1. Government Schemes (UP + Maharashtra MVP)
+-- 1. Government Schemes (UP + MP + Central MVP - 20 Schemes)
 create table if not exists public.schemes (
     id text primary key,
-    state text not null check (state in ('UP', 'MH', 'ALL')),
-    title_hi text not null,
-    title_en text not null,
+    state_code text not null check (state_code in ('UP', 'MP', 'ALL')),
     category text not null,
-    short_desc_hi text not null,
-    eligibility_hi text[] not null default '{}',
-    required_docs_hi text[] not null default '{}',
+    name_en text not null,
+    name_hi text not null,
+    benefit_en text not null,
+    benefit_hi text not null,
+    description_en text not null,
+    description_hi text not null,
     official_url text not null,
-    self_guide_steps_hi text[] not null default '{}',
+    eligibility_rules jsonb not null default '{}'::jsonb,
+    eligibility_text_hi text not null,
+    eligibility_text_en text not null,
+    required_documents jsonb not null default '[]'::jsonb,
+    self_fill_steps_hi jsonb not null default '[]'::jsonb,
     agent_fee_inr integer not null default 50,
-    min_age integer default 0,
-    max_age integer default 120,
-    max_annual_income integer,
-    target_gender text default 'ALL',
     is_active boolean not null default true,
     created_at timestamptz not null default now()
 );
 
--- 2. Citizens / Users
-create table if not exists public.users (
-    id uuid primary key default gen_random_uuid(),
-    full_name text not null,
-    phone text unique not null,
-    state text not null check (state in ('UP', 'MH')),
-    district text,
-    preferred_language text not null default 'hi',
-    dpdp_consent_given boolean not null default false,
-    dpdp_consent_at timestamptz,
-    created_at timestamptz not null default now()
-);
-
--- 3. Cyber Cafe / Freelance Agents (Uber Model)
+-- 2. Cyber Cafe / Admin Agents (Multi-Agent Auth)
 create table if not exists public.agents (
     id uuid primary key default gen_random_uuid(),
-    full_name text not null,
+    name text not null,
     phone text unique not null,
-    state text not null check (state in ('UP', 'MH')),
-    city text,
-    upi_id text,
-    is_verified boolean not null default false,
-    is_available boolean not null default true,
-    completed_orders integer not null default 0,
+    password_hash text not null,
+    role text not null check (role in ('admin', 'agent')),
+    state_scope text not null default 'ALL' check (state_scope in ('UP', 'MP', 'ALL')),
+    is_active boolean not null default true,
     created_at timestamptz not null default now()
 );
 
--- 4. Form Applications / Orders (Free Self-Fill or ₹50 Agent-Assisted)
-create table if not exists public.applications (
+-- 3. Orders / Applications (Free Self-Fill or ₹50 Agent-Assisted)
+create table if not exists public.orders (
     id uuid primary key default gen_random_uuid(),
     tracking_code text unique not null,
     scheme_id text not null references public.schemes(id),
     citizen_name text not null,
     citizen_phone text not null,
-    state text not null check (state in ('UP', 'MH')),
+    state_code text not null check (state_code in ('UP', 'MP', 'ALL')),
     district text,
     mode text not null check (mode in ('SELF_FREE', 'AGENT_PAID')),
     fee_inr integer not null default 0,
     payment_status text not null default 'NOT_REQUIRED' check (payment_status in ('NOT_REQUIRED', 'PENDING', 'PAID', 'REFUNDED')),
     upi_utr text,
     status text not null default 'SUBMITTED' check (
-        status in ('SUBMITTED', 'DOCS_CHECKED', 'FORM_IN_PROGRESS', 'OTP_REQUIRED', 'COMPLETED', 'REJECTED')
+        status in ('SUBMITTED', 'DOCS_CHECKED', 'FILLING', 'OTP_REQUIRED', 'COMPLETED', 'REJECTED')
     ),
     assigned_agent_id uuid references public.agents(id),
     notes_hi text,
     dpdp_consent boolean not null default false,
-    auto_delete_docs_at timestamptz,
+    expires_at timestamptz,
     created_at timestamptz not null default now(),
     updated_at timestamptz not null default now()
 );
 
--- 5. Status Timeline Logs (for Live Status Tracker)
-create table if not exists public.application_logs (
+-- 4. Status Timeline Logs
+create table if not exists public.order_logs (
     id uuid primary key default gen_random_uuid(),
-    application_id uuid not null references public.applications(id) on delete cascade,
+    order_id uuid not null references public.orders(id) on delete cascade,
     status text not null,
     message_hi text not null,
     created_at timestamptz not null default now()
 );
 
-create index if not exists idx_applications_tracking on public.applications(tracking_code);
-create index if not exists idx_applications_status on public.applications(status);
-create index if not exists idx_schemes_state on public.schemes(state);
+-- 5. Uploaded Documents & Official Receipts (Supabase Storage Private Buckets)
+create table if not exists public.documents (
+    id uuid primary key default gen_random_uuid(),
+    order_id uuid not null references public.orders(id) on delete cascade,
+    doc_type text not null,
+    filename text not null,
+    storage_bucket text not null check (storage_bucket in ('citizen-docs', 'official-receipts')),
+    storage_path text not null,
+    is_receipt boolean not null default false,
+    expires_at timestamptz,
+    created_at timestamptz not null default now()
+);
+
+-- 6. Security & Compliance Audit Logs
+create table if not exists public.audit_logs (
+    id uuid primary key default gen_random_uuid(),
+    actor_type text not null,
+    actor_id text,
+    action text not null,
+    target_id text,
+    details jsonb default '{}'::jsonb,
+    created_at timestamptz not null default now()
+);
+
+create index if not exists idx_schemes_state on public.schemes(state_code);
+create index if not exists idx_schemes_category on public.schemes(category);
+create index if not exists idx_orders_tracking on public.orders(tracking_code);
+create index if not exists idx_orders_phone on public.orders(citizen_phone);
+create index if not exists idx_orders_status on public.orders(status);
+create index if not exists idx_documents_expires on public.documents(expires_at);
