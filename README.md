@@ -5,7 +5,7 @@
 ## Project Structure (Monorepo)
 - `supabase/` — PostgreSQL database schema (`schema.sql`) for Supabase Free Tier
 - `backend/` — Python + FastAPI API server (Step 1 ✅)
-- `web/` — React + Vite + Tailwind Citizen Portal & Agent Dashboard (Step 2 — Next)
+- `web/` — React + Vite + Tailwind Citizen Portal & Agent Dashboard (Step 2 ✅)
 - `mobile/` — React Native + Expo Android APK (Step 3 — Upcoming)
 
 ---
@@ -21,19 +21,17 @@ Copy-Item .env.example .env
 uvicorn app.main:app --reload --port 8000
 ```
 
-Open API Docs in browser: `http://127.0.0.1:8000/docs`
-
-By default, the backend uses local SQLite (`yojana_local.db`) and auto-seeds all **10 MVP schemes** (5 Uttar Pradesh + 5 Maharashtra), so you can test immediately with zero setup.
+Open API Docs: `http://127.0.0.1:8000/docs`
 
 ---
 
-## Push to GitHub (`main` branch)
+## Step 2: Run Website + Agent Dashboard Locally (New PowerShell Terminal)
 
 ```powershell
-git init
-git branch -M main
-git remote add origin https://github.com/sundaramseth/yojana.git
-git add .
-git commit -m "Step 1: Add Supabase schema and FastAPI backend with 10 UP & MH schemes"
-git push -u origin main
+cd web
+Copy-Item .env.example .env
+npm install
+npm run dev
 ```
+
+Open Web App: `http://localhost:5173`
