@@ -1,0 +1,33 @@
+services:
+  - type: web
+    name: yojana-sahayak-api
+    runtime: docker
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: ENVIRONMENT
+        value: production
+      - key: ALLOWED_ORIGINS
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_KEY
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true
+      - key: DEFAULT_AGENT_PHONE
+        sync: false
+      - key: DEFAULT_AGENT_PASSWORD
+        sync: false
+      - key: ADMIN_CRON_KEY
+        generateValue: true
+      - key: MERCHANT_UPI_ID
+        sync: false
+      - key: MERCHANT_NAME
+        value: Yojana Sahayak
+      - key: AGENT_ASSIST_FEE_INR
+        value: "50"
