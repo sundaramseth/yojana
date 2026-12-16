@@ -7,6 +7,8 @@ venv/
 env/
 *.db
 *.sqlite3
+uploads/
+backend/uploads/
 
 # Environment secrets
 .env

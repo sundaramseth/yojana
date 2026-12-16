@@ -1,4 +1,6 @@
 import json
+import os
+import shutil
 import sqlite3
 import uuid
 import urllib.parse
@@ -7,6 +9,7 @@ from typing import List, Optional, Dict, Any
 
 from .config import (
     SQLITE_DB_PATH,
+    UPLOAD_DIR,
     MERCHANT_UPI_ID,
     MERCHANT_NAME,
     AGENT_ASSIST_FEE_INR,
@@ -25,6 +28,7 @@ def _get_conn() -> sqlite3.Connection:
 
 
 def init_db() -> None:
+    os.makedirs(UPLOAD_DIR, exist_ok=True)
     conn = _get_conn()
     cur = conn.cursor()
 
@@ -82,6 +86,21 @@ def init_db() -> None:
             application_id TEXT NOT NULL,
             status TEXT NOT NULL,
             message_hi TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (application_id) REFERENCES applications(id)
+        )
+        """
+    )
+
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS documents (
+            id TEXT PRIMARY KEY,
+            application_id TEXT NOT NULL,
+            doc_type TEXT NOT NULL,
+            filename TEXT NOT NULL,
+            stored_path TEXT NOT NULL,
+            is_receipt INTEGER NOT NULL DEFAULT 0,
             created_at TEXT NOT NULL,
             FOREIGN KEY (application_id) REFERENCES applications(id)
         )
@@ -203,7 +222,7 @@ def create_application(payload: Dict[str, Any]) -> Dict[str, Any]:
     fee_inr = AGENT_ASSIST_FEE_INR if is_paid_mode else 0
     payment_status = "PENDING" if is_paid_mode else "NOT_REQUIRED"
     init_msg = (
-        "आवेदन प्राप्त हुआ। कृपया ₹50 UPI पेमेंट पूरा करें ताकि एजेंट आपका फॉर्म भर सके।"
+        "आवेदन प्राप्त हुआ। कृपया अपने डॉक्यूमेंट्स अपलोड करें और ₹50 UPI पेमेंट पूरा करें।"
         if is_paid_mode
         else "सेल्फ-फिल आवेदन दर्ज हुआ। आप आधिकारिक पोर्टल लिंक से मुफ्त फॉर्म भर सकते हैं।"
     )
@@ -254,6 +273,7 @@ def create_application(payload: Dict[str, Any]) -> Dict[str, Any]:
 def get_application_by_tracking(tracking_code: str) -> Optional[Dict[str, Any]]:
     conn = _get_conn()
     cur = conn.cursor()
+    code = tracking_code.upper()
     cur.execute(
         """
         SELECT a.*, s.title_hi AS scheme_title_hi, s.official_url AS official_url
@@ -261,7 +281,7 @@ def get_application_by_tracking(tracking_code: str) -> Optional[Dict[str, Any]]:
         LEFT JOIN schemes s ON a.scheme_id = s.id
         WHERE a.tracking_code = ?
         """,
-        (tracking_code.upper(),),
+        (code,),
     )
     row = cur.fetchone()
     if not row:
@@ -273,7 +293,29 @@ def get_application_by_tracking(tracking_code: str) -> Optional[Dict[str, Any]]:
         (row["id"],),
     )
     logs = [dict(l) for l in cur.fetchall()]
+
+    cur.execute(
+        "SELECT id, doc_type, filename, is_receipt, created_at FROM documents WHERE application_id = ? ORDER BY created_at ASC",
+        (row["id"],),
+    )
+    docs_rows = cur.fetchall()
     conn.close()
+
+    documents = []
+    receipt = None
+    for d in docs_rows:
+        item = {
+            "id": d["id"],
+            "doc_type": d["doc_type"],
+            "filename": d["filename"],
+            "is_receipt": bool(d["is_receipt"]),
+            "download_url": f"/api/applications/{code}/documents/{d['id']}",
+            "created_at": d["created_at"],
+        }
+        if item["is_receipt"]:
+            receipt = item
+        else:
+            documents.append(item)
 
     res = dict(row)
     res["dpdp_consent"] = bool(res["dpdp_consent"])
@@ -283,7 +325,108 @@ def get_application_by_tracking(tracking_code: str) -> Optional[Dict[str, Any]]:
         else None
     )
     res["logs"] = logs
+    res["documents"] = documents
+    res["receipt"] = receipt
     return res
+
+
+def add_document(
+    tracking_code: str,
+    doc_type: str,
+    filename: str,
+    content: bytes,
+    is_receipt: bool = False,
+) -> Optional[Dict[str, Any]]:
+    app = get_application_by_tracking(tracking_code)
+    if not app:
+        return None
+
+    code = tracking_code.upper()
+    doc_id = str(uuid.uuid4())
+    safe_name = os.path.basename(filename) or "document.bin"
+    app_dir = os.path.join(UPLOAD_DIR, code)
+    os.makedirs(app_dir, exist_ok=True)
+    stored_path = os.path.join(app_dir, f"{doc_id}_{safe_name}")
+
+    with open(stored_path, "wb") as f:
+        f.write(content)
+
+    now = _now_iso()
+    conn = _get_conn()
+    cur = conn.cursor()
+    cur.execute(
+        """
+        INSERT INTO documents (id, application_id, doc_type, filename, stored_path, is_receipt, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (doc_id, app["id"], doc_type, safe_name, stored_path, 1 if is_receipt else 0, now),
+    )
+
+    log_msg = (
+        f"एजेंट ने सरकारी रसीद अपलोड कर दी है ({safe_name})। आप नीचे से डाउनलोड कर सकते हैं।"
+        if is_receipt
+        else f"नागरिक ने डॉक्यूमेंट अपलोड किया: {doc_type} ({safe_name})"
+    )
+    cur.execute(
+        """
+        INSERT INTO application_logs (id, application_id, status, message_hi, created_at)
+        VALUES (?, ?, ?, ?, ?)
+        """,
+        (str(uuid.uuid4()), app["id"], app["status"], log_msg, now),
+    )
+    cur.execute("UPDATE applications SET updated_at = ? WHERE id = ?", (now, app["id"]))
+    conn.commit()
+    conn.close()
+    return get_application_by_tracking(code)
+
+
+def get_document_record(tracking_code: str, doc_id: str) -> Optional[Dict[str, Any]]:
+    app = get_application_by_tracking(tracking_code)
+    if not app:
+        return None
+    conn = _get_conn()
+    cur = conn.cursor()
+    cur.execute(
+        "SELECT * FROM documents WHERE id = ? AND application_id = ?",
+        (doc_id, app["id"]),
+    )
+    row = cur.fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+
+def delete_citizen_documents(tracking_code: str) -> Optional[Dict[str, Any]]:
+    app = get_application_by_tracking(tracking_code)
+    if not app:
+        return None
+    code = tracking_code.upper()
+    conn = _get_conn()
+    cur = conn.cursor()
+    cur.execute(
+        "SELECT stored_path FROM documents WHERE application_id = ? AND is_receipt = 0",
+        (app["id"],),
+    )
+    for r in cur.fetchall():
+        if os.path.exists(r["stored_path"]):
+            os.remove(r["stored_path"])
+    cur.execute("DELETE FROM documents WHERE application_id = ? AND is_receipt = 0", (app["id"],))
+    now = _now_iso()
+    cur.execute(
+        """
+        INSERT INTO application_logs (id, application_id, status, message_hi, created_at)
+        VALUES (?, ?, ?, ?, ?)
+        """,
+        (
+            str(uuid.uuid4()),
+            app["id"],
+            app["status"],
+            "DPDP सुरक्षा नियम के तहत नागरिक के अपलोड किए गए डॉक्यूमेंट्स डिलीट कर दिए गए हैं।",
+            now,
+        ),
+    )
+    conn.commit()
+    conn.close()
+    return get_application_by_tracking(code)
 
 
 def confirm_payment(tracking_code: str, upi_utr: str) -> Optional[Dict[str, Any]]:

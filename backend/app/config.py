@@ -6,6 +6,8 @@ load_dotenv()
 APP_NAME = os.getenv("APP_NAME", "Yojana Sahayak API")
 ENVIRONMENT = os.getenv("ENVIRONMENT", "development")
 SQLITE_DB_PATH = os.getenv("SQLITE_DB_PATH", "yojana_local.db")
+UPLOAD_DIR = os.getenv("UPLOAD_DIR", "uploads")
+AGENT_PIN = os.getenv("AGENT_PIN", "1234")
 SUPABASE_URL = os.getenv("SUPABASE_URL", "")
 SUPABASE_SERVICE_KEY = os.getenv("SUPABASE_SERVICE_KEY", "")
 

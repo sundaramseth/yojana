@@ -12,7 +12,12 @@ import {
   MessageCircle,
   ArrowRight,
   X,
+  Upload,
+  Download,
+  Trash2,
+  Lock,
 } from 'lucide-react';
+import { QRCodeSVG } from 'qrcode.react';
 import { api } from './api';
 
 const STATUS_LABELS = {
@@ -23,6 +28,16 @@ const STATUS_LABELS = {
   COMPLETED: { label: 'फॉर्म सबमिट / रसीद तैयार', color: 'bg-emerald-100 text-emerald-800' },
   REJECTED: { label: 'अपूर्ण / अस्वीकृत', color: 'bg-rose-100 text-rose-800' },
 };
+
+const DOC_TYPES = [
+  'आधार कार्ड',
+  'बैंक पासबुक',
+  'राशन कार्ड',
+  'आय / जाति / निवास प्रमाण पत्र',
+  'पासपोर्ट साइज फोटो',
+  'जमीन खतौनी / 7/12',
+  'अन्य दस्तावेज़',
+];
 
 export default function App() {
   const [activeTab, setActiveTab] = useState('citizen'); // citizen | track | agent
@@ -44,7 +59,7 @@ export default function App() {
 
   // Selected scheme modal
   const [selectedScheme, setSelectedScheme] = useState(null);
-  const [applyMode, setApplyMode] = useState('SELF_FREE'); // SELF_FREE | AGENT_PAID
+  const [applyMode, setApplyMode] = useState('AGENT_PAID'); // SELF_FREE | AGENT_PAID
   const [applyForm, setApplyForm] = useState({
     citizen_name: '',
     citizen_phone: '',
@@ -56,15 +71,23 @@ export default function App() {
   const [utrInput, setUtrInput] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
+  // Document Upload inside modal or tracking
+  const [docType, setDocType] = useState(DOC_TYPES[0]);
+  const [docFile, setDocFile] = useState(null);
+  const [uploadingDoc, setUploadingDoc] = useState(false);
+
   // Live Tracking
   const [trackInput, setTrackInput] = useState('');
   const [trackedOrder, setTrackedOrder] = useState(null);
   const [trackError, setTrackError] = useState('');
 
   // Agent Dashboard
+  const [agentPin, setAgentPin] = useState('');
+  const [agentUnlocked, setAgentUnlocked] = useState(false);
   const [agentOrders, setAgentOrders] = useState([]);
   const [agentFilter, setAgentFilter] = useState('ALL');
   const [agentMsg, setAgentMsg] = useState({});
+  const [agentAuthError, setAgentAuthError] = useState('');
 
   const loadSchemes = async (state = stateFilter) => {
     setLoading(true);
@@ -80,12 +103,15 @@ export default function App() {
     }
   };
 
-  const loadAgentOrders = async (status = agentFilter) => {
+  const loadAgentOrders = async (status = agentFilter, pin = agentPin) => {
+    setAgentAuthError('');
     try {
-      const data = await api.getAgentOrders(status);
+      const data = await api.getAgentOrders(status, pin);
       setAgentOrders(data);
+      setAgentUnlocked(true);
     } catch (e) {
-      setError(e.message);
+      setAgentUnlocked(false);
+      setAgentAuthError(e.message);
     }
   };
 
@@ -94,8 +120,8 @@ export default function App() {
   }, [stateFilter]);
 
   useEffect(() => {
-    if (activeTab === 'agent') {
-      loadAgentOrders(agentFilter);
+    if (activeTab === 'agent' && agentUnlocked) {
+      loadAgentOrders(agentFilter, agentPin);
     }
   }, [activeTab, agentFilter]);
 
@@ -142,6 +168,25 @@ export default function App() {
     }
   };
 
+  const handleUploadDoc = async (e, targetCode, onUpdated) => {
+    e.preventDefault();
+    if (!docFile) {
+      alert('कृपया पहले कोई फोटो या PDF चुनें।');
+      return;
+    }
+    setUploadingDoc(true);
+    try {
+      const updated = await api.uploadDocument(targetCode, docType, docFile);
+      onUpdated(updated);
+      setDocFile(null);
+      e.target.reset();
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      setUploadingDoc(false);
+    }
+  };
+
   const handleConfirmUtr = async (e) => {
     e.preventDefault();
     if (!createdOrder || !utrInput.trim()) return;
@@ -167,15 +212,40 @@ export default function App() {
     }
   };
 
+  const handleDeleteDocs = async (trackingCode) => {
+    if (!confirm('क्या आप अपने अपलोड किए गए सभी डॉक्यूमेंट्स डिलीट करना चाहते हैं?')) return;
+    try {
+      const updated = await api.deleteDocuments(trackingCode);
+      setTrackedOrder(updated);
+    } catch (err) {
+      alert(err.message);
+    }
+  };
+
   const handleAgentStatusChange = async (code, newStatus) => {
     const customMsg = agentMsg[code]?.trim() || `स्टेटस अपडेट: ${STATUS_LABELS[newStatus]?.label || newStatus}`;
     try {
-      await api.updateAgentOrderStatus(code, {
-        status: newStatus,
-        message_hi: customMsg,
-        agent_name: 'वेरिफाइड साइबर कैफे एजेंट',
-      });
-      loadAgentOrders(agentFilter);
+      await api.updateAgentOrderStatus(
+        code,
+        {
+          status: newStatus,
+          message_hi: customMsg,
+          agent_name: 'वेरिफाइड साइबर कैफे एजेंट',
+        },
+        agentPin
+      );
+      loadAgentOrders(agentFilter, agentPin);
+    } catch (err) {
+      alert(err.message);
+    }
+  };
+
+  const handleAgentReceiptUpload = async (code, file) => {
+    if (!file) return;
+    try {
+      await api.uploadAgentReceipt(code, file, agentPin);
+      alert('सरकारी रसीद सफलतापूर्वक अपलोड हो गई!');
+      loadAgentOrders(agentFilter, agentPin);
     } catch (err) {
       alert(err.message);
     }
@@ -414,7 +484,7 @@ export default function App() {
 
         {/* ================= TAB 2: LIVE TRACKING ================= */}
         {activeTab === 'track' && (
-          <div className="max-w-xl mx-auto bg-white rounded-2xl border border-slate-200 p-6 shadow-sm">
+          <div className="max-w-2xl mx-auto bg-white rounded-2xl border border-slate-200 p-6 shadow-sm">
             <h2 className="text-lg font-bold mb-1">अपने आवेदन का लाइव स्टेटस देखें</h2>
             <p className="text-xs text-slate-500 mb-4">आवेदन करते समय मिला ट्रैकिंग कोड (जैसे YS-A1B2C3) डालें।</p>
             <form onSubmit={handleTrackSearch} className="flex gap-2 mb-5">
@@ -436,7 +506,7 @@ export default function App() {
             {trackError && <p className="text-sm text-rose-600 mb-3">{trackError}</p>}
 
             {trackedOrder && (
-              <div className="border-t border-slate-200 pt-4 space-y-4">
+              <div className="border-t border-slate-200 pt-4 space-y-5">
                 <div className="flex items-center justify-between flex-wrap gap-2">
                   <div>
                     <div className="text-xs text-slate-500">ट्रैकिंग कोड: {trackedOrder.tracking_code}</div>
@@ -452,6 +522,86 @@ export default function App() {
                   </span>
                 </div>
 
+                {/* Official Receipt Download */}
+                {trackedOrder.receipt && (
+                  <div className="bg-emerald-50 border border-emerald-200 p-4 rounded-xl flex items-center justify-between flex-wrap gap-3">
+                    <div>
+                      <div className="font-bold text-sm text-emerald-900">🎉 सरकारी रसीद तैयार है!</div>
+                      <div className="text-xs text-emerald-700">{trackedOrder.receipt.filename}</div>
+                    </div>
+                    <a
+                      href={api.getDownloadUrl(trackedOrder.receipt.download_url)}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold px-4 py-2 rounded-lg flex items-center gap-1.5"
+                    >
+                      <Download className="w-4 h-4" /> रसीद डाउनलोड करें
+                    </a>
+                  </div>
+                )}
+
+                {/* Uploaded Documents & DPDP Delete */}
+                <div className="bg-slate-50 p-4 rounded-xl border border-slate-200 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h4 className="text-xs font-bold text-slate-700 uppercase">अपलोड किए गए डॉक्यूमेंट्स ({trackedOrder.documents?.length || 0})</h4>
+                    {trackedOrder.documents?.length > 0 && (
+                      <button
+                        onClick={() => handleDeleteDocs(trackedOrder.tracking_code)}
+                        className="text-xs text-rose-700 hover:underline flex items-center gap-1 font-medium"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" /> मेरे डॉक्यूमेंट्स डिलीट करें (DPDP)
+                      </button>
+                    )}
+                  </div>
+                  {trackedOrder.documents?.length > 0 && (
+                    <ul className="text-xs space-y-1">
+                      {trackedOrder.documents.map((d) => (
+                        <li key={d.id} className="flex items-center justify-between bg-white px-3 py-1.5 rounded border">
+                          <span>{d.doc_type} — {d.filename}</span>
+                          <a
+                            href={api.getDownloadUrl(d.download_url)}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="text-teal-700 underline"
+                          >
+                            देखें
+                          </a>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+
+                  {/* Add more documents */}
+                  <form
+                    onSubmit={(e) => handleUploadDoc(e, trackedOrder.tracking_code, setTrackedOrder)}
+                    className="flex flex-wrap gap-2 pt-1"
+                  >
+                    <select
+                      value={docType}
+                      onChange={(e) => setDocType(e.target.value)}
+                      className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white"
+                    >
+                      {DOC_TYPES.map((dt) => (
+                        <option key={dt} value={dt}>{dt}</option>
+                      ))}
+                    </select>
+                    <input
+                      type="file"
+                      accept=".jpg,.jpeg,.png,.webp,.pdf"
+                      onChange={(e) => setDocFile(e.target.files?.[0] || null)}
+                      className="text-xs flex-1"
+                    />
+                    <button
+                      disabled={uploadingDoc}
+                      type="submit"
+                      className="bg-teal-700 text-white text-xs font-semibold px-3 py-1.5 rounded-lg flex items-center gap-1"
+                    >
+                      <Upload className="w-3.5 h-3.5" /> {uploadingDoc ? 'अपलोड...' : 'अपलोड करें'}
+                    </button>
+                  </form>
+                </div>
+
+                {/* Timeline Logs */}
                 <div className="space-y-2">
                   <h4 className="text-xs font-bold text-slate-700 uppercase">अपडेट टाइमलाइन</h4>
                   {trackedOrder.logs.map((log, i) => (
@@ -474,116 +624,190 @@ export default function App() {
         {/* ================= TAB 3: AGENT DASHBOARD ================= */}
         {activeTab === 'agent' && (
           <div className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3 bg-white p-4 rounded-2xl border border-slate-200">
-              <div>
-                <h2 className="text-lg font-bold flex items-center gap-2">
-                  <UserCheck className="w-5 h-5 text-teal-700" />
-                  एजेंट डैशबोर्ड (₹50 पेड ऑर्डर्स)
-                </h2>
-                <p className="text-xs text-slate-500">
-                  हर सफल फॉर्म पर एजेंट को ₹25–₹30 और प्लेटफॉर्म को ₹20–₹25।
+            {!agentUnlocked ? (
+              <div className="max-w-md mx-auto bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-4">
+                <div className="flex items-center gap-2 text-slate-900 font-bold text-lg">
+                  <Lock className="w-5 h-5 text-teal-700" /> एजेंट डैशबोर्ड लॉगिन
+                </div>
+                <p className="text-xs text-slate-600">
+                  नागरिकों के डॉक्यूमेंट्स और नंबर सुरक्षित रखने के लिए एजेंट पिन डालें (डिफ़ॉल्ट पिन: <code>1234</code>)।
                 </p>
-              </div>
-              <select
-                value={agentFilter}
-                onChange={(e) => setAgentFilter(e.target.value)}
-                className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
-              >
-                <option value="ALL">सभी ऑर्डर्स</option>
-                <option value="SUBMITTED">नए (SUBMITTED)</option>
-                <option value="DOCS_CHECKED">डॉक्यूमेंट चेक</option>
-                <option value="FORM_IN_PROGRESS">फॉर्म जारी</option>
-                <option value="OTP_REQUIRED">OTP बाकी</option>
-                <option value="COMPLETED">पूर्ण (COMPLETED)</option>
-              </select>
-            </div>
-
-            {agentOrders.length === 0 ? (
-              <div className="bg-white p-8 rounded-2xl border border-slate-200 text-center text-slate-500">
-                अभी कोई ₹50 एजेंट ऑर्डर नहीं है।
+                {agentAuthError && <p className="text-xs text-rose-600">{agentAuthError}</p>}
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    loadAgentOrders(agentFilter, agentPin);
+                  }}
+                  className="flex gap-2"
+                >
+                  <input
+                    type="password"
+                    required
+                    placeholder="Agent PIN"
+                    value={agentPin}
+                    onChange={(e) => setAgentPin(e.target.value)}
+                    className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                  <button
+                    type="submit"
+                    className="bg-teal-700 hover:bg-teal-800 text-white font-semibold px-4 py-2 rounded-lg text-sm"
+                  >
+                    खोलें
+                  </button>
+                </form>
               </div>
             ) : (
-              <div className="space-y-3">
-                {agentOrders.map((order) => (
-                  <div
-                    key={order.id}
-                    className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm space-y-3"
-                  >
-                    <div className="flex flex-wrap items-start justify-between gap-2">
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <span className="font-mono text-xs font-bold bg-slate-100 px-2 py-0.5 rounded">
-                            {order.tracking_code}
-                          </span>
-                          <span
-                            className={`text-xs font-semibold px-2 py-0.5 rounded ${
-                              order.payment_status === 'PAID'
-                                ? 'bg-emerald-100 text-emerald-800'
-                                : 'bg-amber-100 text-amber-800'
-                            }`}
-                          >
-                            पेमेंट: {order.payment_status} {order.upi_utr ? `(UTR: ${order.upi_utr})` : ''}
-                          </span>
-                        </div>
-                        <h3 className="font-bold text-slate-900 mt-1">{order.scheme_title_hi}</h3>
-                        <p className="text-sm text-slate-700">
-                          नागरिक: <strong>{order.citizen_name}</strong> ({order.citizen_phone}) •{' '}
-                          {order.district || order.state}
-                        </p>
-                        {order.notes_hi && (
-                          <p className="text-xs text-slate-600 mt-1">नोट: {order.notes_hi}</p>
-                        )}
-                      </div>
-
-                      <div className="flex flex-wrap gap-2">
-                        <a
-                          href={`https://wa.me/91${order.citizen_phone.replace(/\D/g, '').slice(-10)}?text=${encodeURIComponent(
-                            `नमस्ते ${order.citizen_name}, मैं योजना सहायक एजेंट बोल रहा हूँ। आपके आवेदन (${order.tracking_code}) के लिए संपर्क किया है।`
-                          )}`}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold px-3 py-1.5 rounded-lg flex items-center gap-1"
-                        >
-                          <MessageCircle className="w-3.5 h-3.5" /> WhatsApp OTP चैट
-                        </a>
-                        {order.official_url && (
-                          <a
-                            href={order.official_url}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold px-3 py-1.5 rounded-lg flex items-center gap-1"
-                          >
-                            पोर्टल खोलें <ExternalLink className="w-3.5 h-3.5" />
-                          </a>
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
-                      <input
-                        type="text"
-                        placeholder="नागरिक के लिए अपडेट संदेश लिखें..."
-                        value={agentMsg[order.tracking_code] || ''}
-                        onChange={(e) =>
-                          setAgentMsg({ ...agentMsg, [order.tracking_code]: e.target.value })
-                        }
-                        className="flex-1 min-w-[200px] rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
-                      />
-                      <select
-                        value={order.status}
-                        onChange={(e) => handleAgentStatusChange(order.tracking_code, e.target.value)}
-                        className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-semibold bg-slate-50"
-                      >
-                        {Object.entries(STATUS_LABELS).map(([key, val]) => (
-                          <option key={key} value={key}>
-                            {val.label}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-3 bg-white p-4 rounded-2xl border border-slate-200">
+                  <div>
+                    <h2 className="text-lg font-bold flex items-center gap-2">
+                      <UserCheck className="w-5 h-5 text-teal-700" />
+                      एजेंट डैशबोर्ड (₹50 पेड ऑर्डर्स)
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      हर सफल फॉर्म पर एजेंट को ₹25–₹30 और प्लेटफॉर्म को ₹20–₹25।
+                    </p>
                   </div>
-                ))}
-              </div>
+                  <select
+                    value={agentFilter}
+                    onChange={(e) => setAgentFilter(e.target.value)}
+                    className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  >
+                    <option value="ALL">सभी ऑर्डर्स</option>
+                    <option value="SUBMITTED">नए (SUBMITTED)</option>
+                    <option value="DOCS_CHECKED">डॉक्यूमेंट चेक</option>
+                    <option value="FORM_IN_PROGRESS">फॉर्म जारी</option>
+                    <option value="OTP_REQUIRED">OTP बाकी</option>
+                    <option value="COMPLETED">पूर्ण (COMPLETED)</option>
+                  </select>
+                </div>
+
+                {agentOrders.length === 0 ? (
+                  <div className="bg-white p-8 rounded-2xl border border-slate-200 text-center text-slate-500">
+                    अभी कोई ₹50 एजेंट ऑर्डर नहीं है।
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {agentOrders.map((order) => (
+                      <div
+                        key={order.id}
+                        className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm space-y-3"
+                      >
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <span className="font-mono text-xs font-bold bg-slate-100 px-2 py-0.5 rounded">
+                                {order.tracking_code}
+                              </span>
+                              <span
+                                className={`text-xs font-semibold px-2 py-0.5 rounded ${
+                                  order.payment_status === 'PAID'
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : 'bg-amber-100 text-amber-800'
+                                }`}
+                              >
+                                पेमेंट: {order.payment_status} {order.upi_utr ? `(UTR: ${order.upi_utr})` : ''}
+                              </span>
+                            </div>
+                            <h3 className="font-bold text-slate-900 mt-1">{order.scheme_title_hi}</h3>
+                            <p className="text-sm text-slate-700">
+                              नागरिक: <strong>{order.citizen_name}</strong> ({order.citizen_phone}) •{' '}
+                              {order.district || order.state}
+                            </p>
+                            {order.notes_hi && (
+                              <p className="text-xs text-slate-600 mt-1">नोट: {order.notes_hi}</p>
+                            )}
+                          </div>
+
+                          <div className="flex flex-wrap gap-2">
+                            <a
+                              href={`https://wa.me/91${order.citizen_phone.replace(/\D/g, '').slice(-10)}?text=${encodeURIComponent(
+                                `नमस्ते ${order.citizen_name}, मैं योजना सहायक एजेंट बोल रहा हूँ। आपके आवेदन (${order.tracking_code}) के लिए संपर्क किया है।`
+                              )}`}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold px-3 py-1.5 rounded-lg flex items-center gap-1"
+                            >
+                              <MessageCircle className="w-3.5 h-3.5" /> WhatsApp OTP चैट
+                            </a>
+                            {order.official_url && (
+                              <a
+                                href={order.official_url}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold px-3 py-1.5 rounded-lg flex items-center gap-1"
+                              >
+                                पोर्टल खोलें <ExternalLink className="w-3.5 h-3.5" />
+                              </a>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* Citizen Uploaded Docs for Agent */}
+                        <div className="bg-slate-50 p-3 rounded-xl text-xs space-y-2">
+                          <div className="font-bold text-slate-700">
+                            नागरिक के डॉक्यूमेंट्स ({order.documents?.length || 0}):
+                          </div>
+                          {order.documents?.length > 0 ? (
+                            <div className="flex flex-wrap gap-2">
+                              {order.documents.map((d) => (
+                                <a
+                                  key={d.id}
+                                  href={api.getDownloadUrl(d.download_url)}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="bg-white border border-slate-300 hover:border-teal-600 px-2.5 py-1 rounded-lg flex items-center gap-1 text-teal-800 font-medium"
+                                >
+                                  <Download className="w-3 h-3" /> {d.doc_type}
+                                </a>
+                              ))}
+                            </div>
+                          ) : (
+                            <span className="text-slate-500">अभी कोई डॉक्यूमेंट अपलोड नहीं हुआ।</span>
+                          )}
+
+                          {/* Agent Receipt Upload */}
+                          <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-slate-200">
+                            <span className="font-semibold text-slate-700">सरकारी रसीद अपलोड (PDF/JPG):</span>
+                            <input
+                              type="file"
+                              accept=".pdf,.jpg,.jpeg,.png"
+                              onChange={(e) => handleAgentReceiptUpload(order.tracking_code, e.target.files?.[0])}
+                              className="text-xs"
+                            />
+                            {order.receipt && (
+                              <span className="text-emerald-700 font-semibold">✅ अपलोड हो चुकी है ({order.receipt.filename})</span>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
+                          <input
+                            type="text"
+                            placeholder="नागरिक के लिए अपडेट संदेश लिखें..."
+                            value={agentMsg[order.tracking_code] || ''}
+                            onChange={(e) =>
+                              setAgentMsg({ ...agentMsg, [order.tracking_code]: e.target.value })
+                            }
+                            className="flex-1 min-w-[200px] rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
+                          />
+                          <select
+                            value={order.status}
+                            onChange={(e) => handleAgentStatusChange(order.tracking_code, e.target.value)}
+                            className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-semibold bg-slate-50"
+                          >
+                            {Object.entries(STATUS_LABELS).map(([key, val]) => (
+                              <option key={key} value={key}>
+                                {val.label}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </>
             )}
           </div>
         )}
@@ -608,7 +832,6 @@ export default function App() {
 
             {!createdOrder ? (
               <>
-                {/* Mode Toggle: Free Self-Fill vs ₹50 Agent */}
                 <div className="grid grid-cols-2 gap-3 mb-5">
                   <button
                     type="button"
@@ -640,7 +863,6 @@ export default function App() {
                   </button>
                 </div>
 
-                {/* Eligibility & Required Docs */}
                 <div className="grid sm:grid-cols-2 gap-4 mb-5 bg-slate-50 p-4 rounded-xl text-xs">
                   <div>
                     <h4 className="font-bold text-slate-800 mb-1.5">पात्रता (Eligibility):</h4>
@@ -681,7 +903,6 @@ export default function App() {
                   </div>
                 )}
 
-                {/* Application Form */}
                 <form onSubmit={handleApplySubmit} className="space-y-3">
                   <div className="grid sm:grid-cols-2 gap-3">
                     <div>
@@ -730,7 +951,6 @@ export default function App() {
                     </div>
                   </div>
 
-                  {/* DPDP Consent Checkbox */}
                   <label className="flex items-start gap-2 text-xs text-slate-700 bg-slate-50 p-3 rounded-lg border border-slate-200 cursor-pointer">
                     <input
                       type="checkbox"
@@ -752,39 +972,95 @@ export default function App() {
                     {submitting
                       ? 'सबमिट हो रहा है...'
                       : applyMode === 'AGENT_PAID'
-                      ? '₹50 एजेंट ऑर्डर बुक करें'
+                      ? 'आगे बढ़ें (डॉक्यूमेंट अपलोड + ₹50 UPI)'
                       : 'मुफ्त सेल्फ-फिल ट्रैकिंग सेव करें'}
                   </button>
                 </form>
               </>
             ) : (
-              /* Order Created View (UPI Payment + Tracking Code) */
+              /* Order Created View: Document Upload + Scannable UPI QR + UTR Confirm */
               <div className="space-y-4 bg-emerald-50 border border-emerald-200 p-5 rounded-xl">
                 <div className="flex items-center gap-2 text-emerald-800 font-bold text-lg">
-                  <CheckCircle2 className="w-6 h-6" /> आवेदन सफलतापूर्वक दर्ज!
+                  <CheckCircle2 className="w-6 h-6" /> आवेदन दर्ज हुआ!
                 </div>
                 <p className="text-sm text-slate-700">
-                  आपका लाइव ट्रैकिंग कोड: <strong className="font-mono text-base bg-white px-2 py-0.5 rounded border">{createdOrder.tracking_code}</strong>
+                  आपका ट्रैकिंग कोड:{' '}
+                  <strong className="font-mono text-base bg-white px-2 py-0.5 rounded border">
+                    {createdOrder.tracking_code}
+                  </strong>{' '}
+                  (इसे सेव कर लें)
                 </p>
 
+                {/* Step 1: Upload Documents */}
+                <div className="bg-white p-4 rounded-xl border border-emerald-200 space-y-3">
+                  <h4 className="text-sm font-bold text-slate-800">
+                    स्टेप 1: जरूरी डॉक्यूमेंट्स अपलोड करें ({createdOrder.documents?.length || 0} अपलोड)
+                  </h4>
+                  {createdOrder.documents?.length > 0 && (
+                    <ul className="text-xs space-y-1 text-emerald-800">
+                      {createdOrder.documents.map((d) => (
+                        <li key={d.id}>✅ {d.doc_type} ({d.filename})</li>
+                      ))}
+                    </ul>
+                  )}
+                  <form
+                    onSubmit={(e) => handleUploadDoc(e, createdOrder.tracking_code, setCreatedOrder)}
+                    className="flex flex-wrap gap-2"
+                  >
+                    <select
+                      value={docType}
+                      onChange={(e) => setDocType(e.target.value)}
+                      className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
+                    >
+                      {DOC_TYPES.map((dt) => (
+                        <option key={dt} value={dt}>{dt}</option>
+                      ))}
+                    </select>
+                    <input
+                      type="file"
+                      accept=".jpg,.jpeg,.png,.webp,.pdf"
+                      onChange={(e) => setDocFile(e.target.files?.[0] || null)}
+                      className="text-xs flex-1"
+                    />
+                    <button
+                      disabled={uploadingDoc}
+                      type="submit"
+                      className="bg-teal-700 text-white text-xs font-bold px-3 py-1.5 rounded-lg flex items-center gap-1"
+                    >
+                      <Upload className="w-3.5 h-3.5" /> {uploadingDoc ? 'अपलोड...' : 'अपलोड'}
+                    </button>
+                  </form>
+                </div>
+
+                {/* Step 2: UPI QR + Intent + UTR */}
                 {createdOrder.mode === 'AGENT_PAID' && createdOrder.payment_status === 'PENDING' && (
                   <div className="bg-white p-4 rounded-xl border border-emerald-200 space-y-3">
-                    <p className="text-sm font-semibold text-slate-800">
-                      स्टेप 1: नीचे बटन दबाकर ₹{createdOrder.fee_inr} UPI से पे करें:
+                    <p className="text-sm font-bold text-slate-800">
+                      स्टेप 2: ₹{createdOrder.fee_inr} UPI पेमेंट करें (QR स्कैन करें या बटन दबाएं)
                     </p>
                     {createdOrder.upi_intent_url && (
-                      <a
-                        href={createdOrder.upi_intent_url}
-                        className="inline-block bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm px-4 py-2 rounded-lg"
-                      >
-                        UPI ऐप से ₹50 पे करें (GPay / PhonePe / Paytm)
-                      </a>
+                      <div className="flex flex-wrap items-center gap-4">
+                        <div className="p-2 bg-white border rounded-xl">
+                          <QRCodeSVG value={createdOrder.upi_intent_url} size={120} />
+                        </div>
+                        <div className="space-y-2 flex-1">
+                          <a
+                            href={createdOrder.upi_intent_url}
+                            className="inline-block bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs px-4 py-2 rounded-lg"
+                          >
+                            फोन के UPI ऐप से ₹50 पे करें
+                          </a>
+                          <p className="text-[11px] text-slate-500">
+                            पेमेंट के बाद 12-अंक का UTR / Reference नंबर नीचे डालें:
+                          </p>
+                        </div>
+                      </div>
                     )}
-                    <form onSubmit={handleConfirmUtr} className="flex gap-2 pt-2">
+                    <form onSubmit={handleConfirmUtr} className="flex gap-2 pt-1">
                       <input
                         required
                         type="text"
-                        placeholder="पेमेंट के बाद 12-अंक का UTR / Ref नंबर डालें"
+                        placeholder="12-अंक का UTR / Ref नंबर डालें"
                         value={utrInput}
                         onChange={(e) => setUtrInput(e.target.value)}
                         className="flex-1 rounded-lg border border-slate-300 px-3 py-1.5 text-sm"

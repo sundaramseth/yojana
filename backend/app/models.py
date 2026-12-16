@@ -62,6 +62,15 @@ class ApplicationLogOut(BaseModel):
     created_at: str
 
 
+class DocumentOut(BaseModel):
+    id: str
+    doc_type: str
+    filename: str
+    is_receipt: bool
+    download_url: str
+    created_at: str
+
+
 class ApplicationOut(BaseModel):
     id: str
     tracking_code: str
@@ -84,3 +93,5 @@ class ApplicationOut(BaseModel):
     created_at: str
     updated_at: str
     logs: List[ApplicationLogOut] = []
+    documents: List[DocumentOut] = []
+    receipt: Optional[DocumentOut] = None
