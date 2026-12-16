@@ -1,3 +1,4 @@
+import gc
 import os
 import shutil
 import tempfile
@@ -6,7 +7,8 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from fastapi.testclient import TestClient
 
-_, TEMP_DB = tempfile.mkstemp(suffix=".db")
+_fd, TEMP_DB = tempfile.mkstemp(suffix=".db")
+os.close(_fd)
 TEMP_UPLOADS = tempfile.mkdtemp(prefix="yojana_uploads_")
 
 os.environ["SQLITE_DB_PATH"] = TEMP_DB
@@ -16,7 +18,7 @@ os.environ["SUPABASE_URL"] = ""
 os.environ["DEFAULT_AGENT_PHONE"] = "9999999999"
 os.environ["DEFAULT_AGENT_PASSWORD"] = "AdminPass@123"
 os.environ["ADMIN_CRON_KEY"] = "test-cron-key"
-os.environ["JWT_SECRET"] = "test-jwt-secret-key"
+os.environ["JWT_SECRET"] = "test-jwt-secret-key-for-hs256-32bytes"
 
 from app import db  # noqa: E402
 from app.main import app  # noqa: E402
@@ -28,8 +30,12 @@ def client():
     db.init_db()
     with TestClient(app) as c:
         yield c
+    gc.collect()
     if os.path.exists(TEMP_DB):
-        os.remove(TEMP_DB)
+        try:
+            os.remove(TEMP_DB)
+        except PermissionError:
+            pass
     if os.path.exists(TEMP_UPLOADS):
         shutil.rmtree(TEMP_UPLOADS, ignore_errors=True)
 
@@ -68,7 +74,6 @@ def test_20_schemes_up_mp_central_and_filters(client):
     assert len(mp_items) == 12  # 8 MP + 4 ALL
     assert all(s["state_code"] in ("MP", "ALL") for s in mp_items)
 
-    # Filter MP women schemes for 25-year-old female
     elig_res = client.get("/api/schemes?state=MP&category=women&age=25&gender=female&income=150000")
     assert elig_res.status_code == 200
     ids = [s["id"] for s in elig_res.json()]
@@ -77,10 +82,8 @@ def test_20_schemes_up_mp_central_and_filters(client):
 
 
 def test_multi_agent_jwt_and_admin_onboarding(client):
-    # Unauthenticated access blocked
     assert client.get("/api/agent/orders").status_code == 401
 
-    # Login with seeded default admin
     login_res = client.post(
         "/api/agent/login",
         json={"phone": "9999999999", "password": "AdminPass@123"},
@@ -89,7 +92,6 @@ def test_multi_agent_jwt_and_admin_onboarding(client):
     admin_token = login_res.json()["access_token"]
     assert login_res.json()["agent"]["role"] == "admin"
 
-    # Admin creates a UP-scoped cyber cafe agent
     create_res = client.post(
         "/api/admin/agents",
         headers={"Authorization": f"Bearer {admin_token}"},
@@ -105,7 +107,6 @@ def test_multi_agent_jwt_and_admin_onboarding(client):
     assert create_res.status_code == 200
     assert create_res.json()["state_scope"] == "UP"
 
-    # New agent logs in
     agent_login = client.post(
         "/api/agent/login",
         json={"phone": "8888888888", "password": "AgentPass@123"},
@@ -113,7 +114,6 @@ def test_multi_agent_jwt_and_admin_onboarding(client):
     assert agent_login.status_code == 200
     agent_token = agent_login.json()["access_token"]
 
-    # Regular agent cannot create other agents (403)
     forbidden = client.post(
         "/api/admin/agents",
         headers={"Authorization": f"Bearer {agent_token}"},
@@ -123,7 +123,6 @@ def test_multi_agent_jwt_and_admin_onboarding(client):
 
 
 def test_full_citizen_agent_signed_url_otp_and_dpdp_cleanup(client):
-    # 1. Citizen creates MP order
     create_res = client.post(
         "/api/applications",
         json={
@@ -142,7 +141,6 @@ def test_full_citizen_agent_signed_url_otp_and_dpdp_cleanup(client):
     code = order["tracking_code"]
     assert code.startswith("YJ-MP-")
 
-    # 2. Citizen uploads Aadhaar JPG -> gets signed URL
     doc_res = client.post(
         f"/api/applications/{code}/documents",
         data={"doc_type": "आधार कार्ड"},
@@ -153,7 +151,6 @@ def test_full_citizen_agent_signed_url_otp_and_dpdp_cleanup(client):
     assert "/api/files/signed?token=" in signed_url
     assert client.get(signed_url).status_code == 200
 
-    # 3. Citizen lookup (phone + tracking_code) & order history
     lookup = client.post("/api/citizen/lookup", json={"phone": "9123456789", "tracking_code": code})
     assert lookup.status_code == 200
     assert lookup.json()["citizen_name"] == "सीता देवी"
@@ -165,11 +162,9 @@ def test_full_citizen_agent_signed_url_otp_and_dpdp_cleanup(client):
     assert history.status_code == 200
     assert len(history.json()) >= 1
 
-    # 4. Citizen submits UTR
     pay_res = client.post(f"/api/applications/{code}/confirm-payment", json={"upi_utr": "412345678901"})
     assert pay_res.status_code == 200
 
-    # 5. Agent logs in, verifies payment, requests OTP via WhatsApp, completes order, uploads receipt
     login_res = client.post("/api/agent/login", json={"phone": "9999999999", "password": "AdminPass@123"})
     headers = {"Authorization": f"Bearer {login_res.json()['access_token']}"}
 
@@ -202,7 +197,6 @@ def test_full_citizen_agent_signed_url_otp_and_dpdp_cleanup(client):
     assert rec_res.status_code == 200
     assert rec_res.json()["receipt"] is not None
 
-    # 6. Simulate 15+ days expiry on citizen doc & trigger DPDP cleanup
     past_iso = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
     conn = db._get_conn()
     db._execute(conn, "UPDATE documents SET expires_at = ? WHERE is_receipt = 0", (past_iso,))
@@ -216,7 +210,6 @@ def test_full_citizen_agent_signed_url_otp_and_dpdp_cleanup(client):
     assert clean_res.status_code == 200
     assert clean_res.json()["deleted_documents"] >= 1
 
-    # Receipt must still exist after citizen doc cleanup
     after = client.post("/api/citizen/lookup", json={"phone": "9123456789", "tracking_code": code}).json()
     assert len(after["documents"]) == 0
     assert after["receipt"] is not None

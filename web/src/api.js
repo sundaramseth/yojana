@@ -11,24 +11,42 @@ async function request(path, options = {}) {
     headers,
   });
   if (!res.ok) {
-    const err = await res.json().catch(() => ({ detail: 'सर्वर एरर' }));
-    throw new Error(err.detail || 'अनुरोध असफल रहा');
+    const err = await res.json().catch(() => ({ detail: 'Server Error' }));
+    throw new Error(err.detail || 'Request failed');
   }
   return res.json();
 }
 
 export const api = {
-  getDownloadUrl: (relativePath) =>
-    relativePath.startsWith('http') ? relativePath : `${API_BASE}${relativePath}`,
+  resolveUrl: (pathOrUrl) =>
+    pathOrUrl.startsWith('http') ? pathOrUrl : `${API_BASE}${pathOrUrl}`,
 
-  getSchemes: (state) =>
-    request(state && state !== 'ALL' ? `/api/schemes?state=${state}` : '/api/schemes'),
+  getSchemes: ({ state, category, age, gender, income, occupation } = {}) => {
+    const params = new URLSearchParams();
+    if (state && state !== 'ALL') params.set('state', state);
+    if (category && category !== 'all') params.set('category', category);
+    if (age !== undefined && age !== '') params.set('age', String(age));
+    if (gender && gender !== 'all') params.set('gender', gender);
+    if (income !== undefined && income !== '') params.set('income', String(income));
+    if (occupation && occupation !== 'all') params.set('occupation', occupation);
+    const qs = params.toString();
+    return request(qs ? `/api/schemes?${qs}` : '/api/schemes');
+  },
 
   checkEligibility: (payload) =>
     request('/api/eligibility', { method: 'POST', body: JSON.stringify(payload) }),
 
-  createApplication: (payload) =>
+  createOrder: (payload) =>
     request('/api/applications', { method: 'POST', body: JSON.stringify(payload) }),
+
+  citizenLookup: (phone, trackingCode) =>
+    request('/api/citizen/lookup', {
+      method: 'POST',
+      body: JSON.stringify({ phone, tracking_code: trackingCode.trim() }),
+    }),
+
+  getCitizenOrders: (phone) =>
+    request(`/api/citizen/orders?phone=${encodeURIComponent(phone.trim())}`),
 
   trackApplication: (trackingCode) =>
     request(`/api/applications/${encodeURIComponent(trackingCode.trim())}`),
@@ -54,24 +72,43 @@ export const api = {
       body: JSON.stringify({ upi_utr: upiUtr }),
     }),
 
-  getAgentOrders: (status, pin) =>
-    request(status && status !== 'ALL' ? `/api/agent/orders?status=${status}` : '/api/agent/orders', {
-      headers: { 'X-Agent-Pin': pin },
+  agentLogin: (phone, password) =>
+    request('/api/agent/login', {
+      method: 'POST',
+      body: JSON.stringify({ phone, password }),
     }),
 
-  updateAgentOrderStatus: (trackingCode, payload, pin) =>
+  getAgentOrders: (status, token) =>
+    request(status && status !== 'ALL' ? `/api/agent/orders?status=${status}` : '/api/agent/orders', {
+      headers: { Authorization: `Bearer ${token}` },
+    }),
+
+  verifyAgentPayment: (trackingCode, token) =>
+    request(`/api/agent/orders/${encodeURIComponent(trackingCode)}/verify-payment`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ verified: true }),
+    }),
+
+  requestAgentOtp: (trackingCode, token) =>
+    request(`/api/agent/orders/${encodeURIComponent(trackingCode)}/request-otp`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+    }),
+
+  updateAgentOrderStatus: (trackingCode, payload, token) =>
     request(`/api/agent/orders/${encodeURIComponent(trackingCode)}/status`, {
       method: 'PATCH',
-      headers: { 'X-Agent-Pin': pin },
+      headers: { Authorization: `Bearer ${token}` },
       body: JSON.stringify(payload),
     }),
 
-  uploadAgentReceipt: (trackingCode, file, pin) => {
+  uploadAgentReceipt: (trackingCode, file, token) => {
     const form = new FormData();
     form.append('file', file);
     return request(`/api/agent/orders/${encodeURIComponent(trackingCode)}/receipt`, {
       method: 'POST',
-      headers: { 'X-Agent-Pin': pin },
+      headers: { Authorization: `Bearer ${token}` },
       body: form,
     });
   },
