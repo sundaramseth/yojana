@@ -68,7 +68,10 @@ def _query_one(conn, sql: str, params: Tuple = ()) -> Optional[Dict[str, Any]]:
 
 def _execute(conn, sql: str, params: Tuple = ()) -> None:
     cur = conn.cursor()
-    cur.execute(_adapt_sql(sql), params)
+    if params:
+        cur.execute(_adapt_sql(sql), params)
+    else:
+        cur.execute(sql)
 
 
 def _parse_json(val: Any, default: Any) -> Any:
@@ -269,7 +272,7 @@ def init_db() -> None:
                         SELECT 1 FROM pg_constraint
                         WHERE conname = 'orders_payment_status_check'
                           AND conrelid = 'public.orders'::regclass
-                          AND pg_get_constraintdef(oid) NOT LIKE '%VERIFICATION_PENDING%'
+                          AND position('VERIFICATION_PENDING' in pg_get_constraintdef(oid)) = 0
                     ) THEN
                         ALTER TABLE public.orders DROP CONSTRAINT orders_payment_status_check;
                         ALTER TABLE public.orders
