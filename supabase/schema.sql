@@ -1,5 +1,5 @@
--- Yojana Sahayak — Production Supabase PostgreSQL Schema (Milestone 1)
--- Run this in Supabase SQL Editor (https://supabase.com -> SQL Editor)
+-- Yojana Sahayak — Production Supabase PostgreSQL Schema (End-User Profile + AI Assistant)
+-- Safe to run multiple times (idempotent) in Supabase SQL Editor.
 
 create extension if not exists "pgcrypto";
 
@@ -25,7 +25,24 @@ create table if not exists public.schemes (
     created_at timestamptz not null default now()
 );
 
--- 2. Cyber Cafe / Admin Agents (Multi-Agent Auth)
+-- 2. Citizen User Profiles (Zero-SMS Phone + PIN Auth)
+create table if not exists public.users (
+    id uuid primary key default gen_random_uuid(),
+    phone text unique not null,
+    name text not null,
+    pin_hash text not null,
+    state_code text not null default 'UP' check (state_code in ('UP', 'MP')),
+    district text,
+    age integer,
+    gender text not null default 'all',
+    occupation text default 'all',
+    annual_income_inr integer,
+    preferred_language text not null default 'hi',
+    created_at timestamptz not null default now(),
+    updated_at timestamptz not null default now()
+);
+
+-- 3. Background Admin / Ops Agents (hidden from citizen UI)
 create table if not exists public.agents (
     id uuid primary key default gen_random_uuid(),
     name text not null,
@@ -37,11 +54,12 @@ create table if not exists public.agents (
     created_at timestamptz not null default now()
 );
 
--- 3. Orders / Applications (Free Self-Fill or ₹50 Agent-Assisted)
+-- 4. Orders / Applications (Manual ₹0 Self-Fill or ₹50 AI-Assisted)
 create table if not exists public.orders (
     id uuid primary key default gen_random_uuid(),
     tracking_code text unique not null,
     scheme_id text not null references public.schemes(id),
+    user_id uuid references public.users(id),
     citizen_name text not null,
     citizen_phone text not null,
     state_code text not null check (state_code in ('UP', 'MP', 'ALL')),
@@ -61,7 +79,10 @@ create table if not exists public.orders (
     updated_at timestamptz not null default now()
 );
 
--- 4. Status Timeline Logs
+-- Safe upgrade if orders table already exists without user_id
+alter table public.orders add column if not exists user_id uuid references public.users(id);
+
+-- 5. Status Timeline Logs
 create table if not exists public.order_logs (
     id uuid primary key default gen_random_uuid(),
     order_id uuid not null references public.orders(id) on delete cascade,
@@ -70,7 +91,7 @@ create table if not exists public.order_logs (
     created_at timestamptz not null default now()
 );
 
--- 5. Uploaded Documents & Official Receipts (Supabase Storage Private Buckets)
+-- 6. Uploaded Documents & Official Receipts (Supabase Storage Private Buckets)
 create table if not exists public.documents (
     id uuid primary key default gen_random_uuid(),
     order_id uuid not null references public.orders(id) on delete cascade,
@@ -83,7 +104,7 @@ create table if not exists public.documents (
     created_at timestamptz not null default now()
 );
 
--- 6. Security & Compliance Audit Logs
+-- 7. Security & Compliance Audit Logs
 create table if not exists public.audit_logs (
     id uuid primary key default gen_random_uuid(),
     actor_type text not null,
@@ -96,6 +117,7 @@ create table if not exists public.audit_logs (
 
 create index if not exists idx_schemes_state on public.schemes(state_code);
 create index if not exists idx_schemes_category on public.schemes(category);
+create index if not exists idx_users_phone on public.users(phone);
 create index if not exists idx_orders_tracking on public.orders(tracking_code);
 create index if not exists idx_orders_phone on public.orders(citizen_phone);
 create index if not exists idx_orders_status on public.orders(status);

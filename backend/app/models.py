@@ -1,4 +1,4 @@
-from typing import List, Optional, Literal, Dict, Any
+from typing import Any, Dict, List, Optional, Literal
 from pydantic import BaseModel, Field
 
 
@@ -31,6 +31,106 @@ class EligibilityRequest(BaseModel):
     category: Optional[str] = None
 
 
+# ================= USER PROFILE MODELS =================
+class UserRegisterRequest(BaseModel):
+    phone: str = Field(..., min_length=10, max_length=15)
+    name: str = Field(..., min_length=2, max_length=100)
+    pin: str = Field(..., min_length=4, max_length=32)
+    state_code: Literal["UP", "MP"] = "UP"
+    district: Optional[str] = None
+    age: Optional[int] = Field(default=None, ge=0, le=120)
+    gender: Literal["male", "female", "other", "all"] = "all"
+    occupation: Optional[str] = "all"
+    annual_income_inr: Optional[int] = Field(default=None, ge=0)
+    preferred_language: Literal["hi", "en"] = "hi"
+
+
+class UserLoginRequest(BaseModel):
+    phone: str = Field(..., min_length=10, max_length=15)
+    pin: str = Field(..., min_length=4, max_length=32)
+
+
+class UserUpdateRequest(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=2, max_length=100)
+    state_code: Optional[Literal["UP", "MP"]] = None
+    district: Optional[str] = None
+    age: Optional[int] = Field(default=None, ge=0, le=120)
+    gender: Optional[Literal["male", "female", "other", "all"]] = None
+    occupation: Optional[str] = None
+    annual_income_inr: Optional[int] = Field(default=None, ge=0)
+    preferred_language: Optional[Literal["hi", "en"]] = None
+
+
+class UserOut(BaseModel):
+    id: str
+    phone: str
+    name: str
+    state_code: str
+    district: Optional[str] = None
+    age: Optional[int] = None
+    gender: str = "all"
+    occupation: Optional[str] = "all"
+    annual_income_inr: Optional[int] = None
+    preferred_language: str = "hi"
+    created_at: str
+    updated_at: Optional[str] = None
+
+
+class UserStatsOut(BaseModel):
+    total_orders: int = 0
+    manual_count: int = 0
+    ai_assisted_count: int = 0
+    completed_count: int = 0
+    paid_total_inr: int = 0
+
+
+class UserAuthResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    user: UserOut
+    stats: UserStatsOut
+
+
+class UserMeResponse(BaseModel):
+    user: UserOut
+    stats: UserStatsOut
+
+
+# ================= AI ASSISTANT MODELS =================
+class AiPrepareFormRequest(BaseModel):
+    scheme_id: str
+    tracking_code: Optional[str] = None
+    citizen_name: Optional[str] = None
+    citizen_phone: Optional[str] = None
+    state_code: Optional[str] = None
+    district: Optional[str] = None
+    age: Optional[int] = None
+    gender: Optional[str] = None
+    annual_income_inr: Optional[int] = None
+    occupation: Optional[str] = None
+    lang: Literal["hi", "en"] = "hi"
+
+
+class AiPreparedField(BaseModel):
+    label: str
+    value: str
+    hint: str
+
+
+class AiPrepareFormResponse(BaseModel):
+    scheme_id: str
+    scheme_name: str
+    official_url: str
+    prepared_fields: List[AiPreparedField]
+    document_checklist: List[str]
+    guided_steps: List[str]
+    voice_script_hi: str
+    captcha_otp_note_hi: str
+    captcha_otp_note_en: str
+    powered_by: str
+
+
+# ================= ORDER & ADMIN MODELS =================
 class OrderCreate(BaseModel):
     scheme_id: str
     citizen_name: str = Field(..., min_length=2, max_length=120)

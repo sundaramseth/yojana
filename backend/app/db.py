@@ -116,6 +116,26 @@ def init_db() -> None:
             _execute(
                 conn,
                 """
+                CREATE TABLE IF NOT EXISTS users (
+                    id TEXT PRIMARY KEY,
+                    phone TEXT UNIQUE NOT NULL,
+                    name TEXT NOT NULL,
+                    pin_hash TEXT NOT NULL,
+                    state_code TEXT NOT NULL DEFAULT 'UP',
+                    district TEXT,
+                    age INTEGER,
+                    gender TEXT NOT NULL DEFAULT 'all',
+                    occupation TEXT DEFAULT 'all',
+                    annual_income_inr INTEGER,
+                    preferred_language TEXT NOT NULL DEFAULT 'hi',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+                """,
+            )
+            _execute(
+                conn,
+                """
                 CREATE TABLE IF NOT EXISTS agents (
                     id TEXT PRIMARY KEY,
                     name TEXT NOT NULL,
@@ -135,6 +155,7 @@ def init_db() -> None:
                     id TEXT PRIMARY KEY,
                     tracking_code TEXT UNIQUE NOT NULL,
                     scheme_id TEXT NOT NULL,
+                    user_id TEXT,
                     citizen_name TEXT NOT NULL,
                     citizen_phone TEXT NOT NULL,
                     state_code TEXT NOT NULL,
@@ -153,6 +174,10 @@ def init_db() -> None:
                 )
                 """,
             )
+            # Safe migration for existing SQLite orders tables
+            cols = [r["name"] for r in _query_all(conn, "PRAGMA table_info(orders)")]
+            if "user_id" not in cols:
+                _execute(conn, "ALTER TABLE orders ADD COLUMN user_id TEXT")
             _execute(
                 conn,
                 """
@@ -195,6 +220,29 @@ def init_db() -> None:
                 )
                 """,
             )
+        else:
+            # Ensure users table and user_id column exist on Supabase Postgres without touching existing data
+            _execute(
+                conn,
+                """
+                CREATE TABLE IF NOT EXISTS public.users (
+                    id uuid primary key default gen_random_uuid(),
+                    phone text unique not null,
+                    name text not null,
+                    pin_hash text not null,
+                    state_code text not null default 'UP',
+                    district text,
+                    age integer,
+                    gender text not null default 'all',
+                    occupation text default 'all',
+                    annual_income_inr integer,
+                    preferred_language text not null default 'hi',
+                    created_at timestamptz not null default now(),
+                    updated_at timestamptz not null default now()
+                )
+                """,
+            )
+            _execute(conn, "ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS user_id uuid")
 
         # Upsert all 20 schemes from backend/data/schemes_up_mp.json
         with open(DATA_FILE, "r", encoding="utf-8") as f:
@@ -388,7 +436,147 @@ def get_scheme(scheme_id: str) -> Optional[Dict[str, Any]]:
         conn.close()
 
 
-# ================= AGENTS =================
+# ================= USER PROFILES (END-USER AUTH) =================
+def _format_user(row: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "id": str(row["id"]),
+        "phone": row["phone"],
+        "name": row["name"],
+        "state_code": row["state_code"],
+        "district": row.get("district"),
+        "age": row.get("age"),
+        "gender": row.get("gender") or "all",
+        "occupation": row.get("occupation") or "all",
+        "annual_income_inr": row.get("annual_income_inr"),
+        "preferred_language": row.get("preferred_language") or "hi",
+        "created_at": str(row["created_at"]),
+        "updated_at": str(row["updated_at"]) if row.get("updated_at") else None,
+    }
+
+
+def get_user_by_phone(phone: str) -> Optional[Dict[str, Any]]:
+    norm = _normalize_phone(phone)
+    conn = _get_conn()
+    try:
+        return _query_one(conn, "SELECT * FROM users WHERE phone = ?", (norm,))
+    finally:
+        conn.close()
+
+
+def get_user_by_id(user_id: str) -> Optional[Dict[str, Any]]:
+    conn = _get_conn()
+    try:
+        row = _query_one(conn, "SELECT * FROM users WHERE id = ?", (user_id,))
+        return _format_user(row) if row else None
+    finally:
+        conn.close()
+
+
+def create_user(payload: Dict[str, Any]) -> Dict[str, Any]:
+    norm_phone = _normalize_phone(payload["phone"])
+    conn = _get_conn()
+    try:
+        if _query_one(conn, "SELECT id FROM users WHERE phone = ?", (norm_phone,)):
+            raise ValueError("यह मोबाइल नंबर पहले से रजिस्टर्ड है। कृपया लॉगिन करें।")
+        user_id = str(uuid.uuid4())
+        now = _now_iso()
+        _execute(
+            conn,
+            """
+            INSERT INTO users (
+                id, phone, name, pin_hash, state_code, district, age, gender,
+                occupation, annual_income_inr, preferred_language, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                user_id,
+                norm_phone,
+                payload["name"],
+                hash_password(payload["pin"]),
+                payload.get("state_code", "UP"),
+                payload.get("district"),
+                payload.get("age"),
+                payload.get("gender", "all"),
+                payload.get("occupation", "all"),
+                payload.get("annual_income_inr"),
+                payload.get("preferred_language", "hi"),
+                now,
+                now,
+            ),
+        )
+        # Link any prior guest orders with same phone to this user profile
+        _execute(
+            conn,
+            "UPDATE orders SET user_id = ? WHERE citizen_phone = ? AND user_id IS NULL",
+            (user_id, norm_phone),
+        )
+        _log_audit(conn, "user", user_id, "REGISTER_USER", norm_phone)
+        conn.commit()
+        row = _query_one(conn, "SELECT * FROM users WHERE id = ?", (user_id,))
+        return _format_user(row)
+    finally:
+        conn.close()
+
+
+def update_user(user_id: str, payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    conn = _get_conn()
+    try:
+        existing = _query_one(conn, "SELECT * FROM users WHERE id = ?", (user_id,))
+        if not existing:
+            return None
+        _execute(
+            conn,
+            """
+            UPDATE users SET
+                name = ?, state_code = ?, district = ?, age = ?, gender = ?,
+                occupation = ?, annual_income_inr = ?, preferred_language = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (
+                payload.get("name") or existing["name"],
+                payload.get("state_code") or existing["state_code"],
+                payload.get("district") if payload.get("district") is not None else existing.get("district"),
+                payload.get("age") if payload.get("age") is not None else existing.get("age"),
+                payload.get("gender") or existing.get("gender") or "all",
+                payload.get("occupation") if payload.get("occupation") is not None else existing.get("occupation"),
+                payload.get("annual_income_inr") if payload.get("annual_income_inr") is not None else existing.get("annual_income_inr"),
+                payload.get("preferred_language") or existing.get("preferred_language") or "hi",
+                _now_iso(),
+                user_id,
+            ),
+        )
+        conn.commit()
+        row = _query_one(conn, "SELECT * FROM users WHERE id = ?", (user_id,))
+        return _format_user(row)
+    finally:
+        conn.close()
+
+
+def get_user_orders_and_stats(phone: str) -> Tuple[List[Dict[str, Any]], Dict[str, int]]:
+    norm = _normalize_phone(phone)
+    conn = _get_conn()
+    try:
+        rows = _query_all(
+            conn,
+            "SELECT tracking_code FROM orders WHERE citizen_phone = ? ORDER BY created_at DESC",
+            (norm,),
+        )
+        codes = [r["tracking_code"] for r in rows]
+    finally:
+        conn.close()
+
+    orders = [o for c in codes if (o := get_order_by_tracking(c))]
+    stats = {
+        "total_orders": len(orders),
+        "manual_count": sum(1 for o in orders if o["mode"] == "SELF_FREE"),
+        "ai_assisted_count": sum(1 for o in orders if o["mode"] == "AGENT_PAID"),
+        "completed_count": sum(1 for o in orders if o["status"] == "COMPLETED"),
+        "paid_total_inr": sum(int(o["fee_inr"] or 0) for o in orders if o["payment_status"] == "PAID"),
+    }
+    return orders, stats
+
+
+# ================= AGENTS (BACKGROUND OPS) =================
 def get_agent_by_phone(phone: str) -> Optional[Dict[str, Any]]:
     norm = _normalize_phone(phone)
     conn = _get_conn()
@@ -468,11 +656,13 @@ def create_order(payload: Dict[str, Any]) -> Dict[str, Any]:
     try:
         order_id = str(uuid.uuid4())
         state_code = payload.get("state_code", "UP")
-        rand_digits = f"{random.randint(1000, 9999)}"
-        tracking_code = f"YJ-{state_code}-{rand_digits}"
-        # Ensure uniqueness
+        tracking_code = f"YJ-{state_code}-{random.randint(1000, 9999)}"
         while _query_one(conn, "SELECT id FROM orders WHERE tracking_code = ?", (tracking_code,)):
             tracking_code = f"YJ-{state_code}-{random.randint(1000, 9999)}"
+
+        norm_phone = _normalize_phone(payload["citizen_phone"])
+        linked_user = _query_one(conn, "SELECT id FROM users WHERE phone = ?", (norm_phone,))
+        user_id = str(linked_user["id"]) if linked_user else None
 
         now = _now_iso()
         expires_at = (_now() + timedelta(days=15)).isoformat()
@@ -480,27 +670,28 @@ def create_order(payload: Dict[str, Any]) -> Dict[str, Any]:
         fee_inr = config.AGENT_ASSIST_FEE_INR if is_paid_mode else 0
         payment_status = "PENDING" if is_paid_mode else "NOT_REQUIRED"
         init_msg = (
-            "आवेदन प्राप्त हुआ। कृपया अपने डॉक्यूमेंट्स अपलोड करें और ₹50 UPI पेमेंट पूरा करें।"
+            "आवेदन दर्ज हुआ। कृपया डॉक्यूमेंट अपलोड करें और ₹50 UPI पेमेंट पूरा करें ताकि AI सहायक आपका फॉर्म तैयार करे।"
             if is_paid_mode
-            else "सेल्फ-फिल आवेदन दर्ज हुआ। आप आधिकारिक पोर्टल लिंक से मुफ्त फॉर्म भर सकते हैं।"
+            else "मैनुअल (₹0) आवेदन आपके प्रोफाइल में सेव हो गया है। AI गाइड से आप सीधे .gov.in पर फॉर्म भर सकते हैं।"
         )
 
         _execute(
             conn,
             """
             INSERT INTO orders (
-                id, tracking_code, scheme_id, citizen_name, citizen_phone,
+                id, tracking_code, scheme_id, user_id, citizen_name, citizen_phone,
                 state_code, district, mode, fee_inr, payment_status, upi_utr,
                 status, assigned_agent_id, notes_hi, dpdp_consent, expires_at,
                 created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 order_id,
                 tracking_code,
                 payload["scheme_id"],
+                user_id,
                 payload["citizen_name"],
-                _normalize_phone(payload["citizen_phone"]),
+                norm_phone,
                 state_code,
                 payload.get("district"),
                 payload["mode"],
@@ -522,7 +713,7 @@ def create_order(payload: Dict[str, Any]) -> Dict[str, Any]:
             "INSERT INTO order_logs (id, order_id, status, message_hi, created_at) VALUES (?, ?, ?, ?, ?)",
             (str(uuid.uuid4()), order_id, "SUBMITTED", init_msg, now),
         )
-        _log_audit(conn, "citizen", _normalize_phone(payload["citizen_phone"]), "CREATE_ORDER", tracking_code)
+        _log_audit(conn, "citizen", norm_phone, "CREATE_ORDER", tracking_code)
         conn.commit()
     finally:
         conn.close()
@@ -684,9 +875,9 @@ def add_document(
             ),
         )
         log_msg = (
-            f"एजेंट ने सरकारी रसीद अपलोड कर दी है ({safe_name})। आप नीचे से डाउनलोड कर सकते हैं।"
+            f"सरकारी रसीद अपलोड हो गई है ({safe_name})। आप नीचे से डाउनलोड कर सकते हैं।"
             if is_receipt
-            else f"नागरिक ने डॉक्यूमेंट अपलोड किया: {doc_type} ({safe_name})"
+            else f"डॉक्यूमेंट अपलोड हुआ: {doc_type} ({safe_name})"
         )
         _execute(
             conn,
@@ -745,7 +936,7 @@ def confirm_payment(tracking_code: str, upi_utr: str) -> Optional[Dict[str, Any]
     try:
         _execute(
             conn,
-            "UPDATE orders SET payment_status = 'PAID', upi_utr = ?, updated_at = ? WHERE tracking_code = ?",
+            "UPDATE orders SET payment_status = 'PAID', status = 'FILLING', upi_utr = ?, updated_at = ? WHERE tracking_code = ?",
             (upi_utr, now, order["tracking_code"]),
         )
         _execute(
@@ -754,8 +945,8 @@ def confirm_payment(tracking_code: str, upi_utr: str) -> Optional[Dict[str, Any]
             (
                 str(uuid.uuid4()),
                 order["id"],
-                order["status"],
-                f"₹{order['fee_inr']} UPI पेमेंट UTR दर्ज हुआ ({upi_utr})। एजेंट वेरिफिकेशन बाकी।",
+                "FILLING",
+                f"₹{order['fee_inr']} UPI पेमेंट प्राप्त (UTR: {upi_utr})। AI सहायक सक्रिय हो गया है!",
                 now,
             ),
         )
@@ -791,7 +982,7 @@ def verify_order_payment(tracking_code: str, agent_id: str, verified: bool, note
     now = _now_iso()
     new_pay_status = "PAID" if verified else "PENDING"
     new_status = "DOCS_CHECKED" if verified and order["status"] == "SUBMITTED" else order["status"]
-    msg = note_hi or ("एजेंट ने ₹50 UPI पेमेंट वेरिफाई कर लिया है। फॉर्म भरने की प्रक्रिया शुरू।" if verified else "पेमेंट वेरिफाई नहीं हो सका, कृपया सही UTR जांचें।")
+    msg = note_hi or ("₹50 UPI पेमेंट वेरिफाई हो गया है। फॉर्म भरने की प्रक्रिया शुरू।" if verified else "पेमेंट वेरिफाई नहीं हो सका, कृपया सही UTR जांचें।")
 
     conn = _get_conn()
     try:
@@ -848,7 +1039,7 @@ def request_otp(tracking_code: str, agent_id: str, agent_name: str) -> Optional[
     if not order:
         return None
     now = _now_iso()
-    msg_hi = f"सरकारी पोर्टल पर आधार/मोबाइल OTP की आवश्यकता है। कृपया WhatsApp पर एजेंट ({agent_name}) को OTP बताएं।"
+    msg_hi = f"सरकारी पोर्टल पर आधार/मोबाइल OTP की आवश्यकता है। कृपया WhatsApp पर OTP साझा करें।"
     conn = _get_conn()
     try:
         _execute(

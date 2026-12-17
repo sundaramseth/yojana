@@ -4,15 +4,17 @@ from typing import Dict, List, Optional
 
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.responses import FileResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
-from . import config, db, storage
+from . import ai_assistant, config, db, storage
 from .models import (
     AgentCreateRequest,
     AgentLoginRequest,
     AgentLoginResponse,
     AgentOut,
+    AiPrepareFormRequest,
+    AiPrepareFormResponse,
     CitizenLookupRequest,
     CitizenOrderSummary,
     EligibilityRequest,
@@ -22,11 +24,18 @@ from .models import (
     OtpRequestResponse,
     PaymentConfirmRequest,
     SchemeOut,
+    UserAuthResponse,
+    UserLoginRequest,
+    UserMeResponse,
+    UserRegisterRequest,
+    UserUpdateRequest,
     VerifyPaymentRequest,
 )
 from .security import (
     create_agent_token,
+    create_user_token,
     decode_agent_token,
+    decode_user_token,
     rate_limit,
     verify_password,
     verify_signed_file_token,
@@ -38,11 +47,19 @@ MAX_FILE_SIZE_BYTES = 5 * 1024 * 1024  # 5 MB
 bearer_scheme = HTTPBearer(auto_error=False)
 
 
+def get_current_user(
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer_scheme),
+) -> Dict:
+    if not credentials or credentials.scheme.lower() != "bearer":
+        raise HTTPException(status_code=401, detail="कृपया पहले अपने प्रोफाइल में लॉगिन करें।")
+    return decode_user_token(credentials.credentials)
+
+
 def get_current_agent(
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer_scheme),
 ) -> Dict:
     if not credentials or credentials.scheme.lower() != "bearer":
-        raise HTTPException(status_code=401, detail="एजेंट लॉगिन टोकन आवश्यक है।")
+        raise HTTPException(status_code=401, detail="एडमिन/एजेंट लॉगिन टोकन आवश्यक है।")
     return decode_agent_token(credentials.credentials)
 
 
@@ -67,8 +84,8 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title=config.APP_NAME,
-    version="1.0.0",
-    description="Production MVP API for Yojana Sahayak (UP + MP + Central Schemes)",
+    version="2.0.0",
+    description="End-User Production API for Yojana Sahayak (User Profiles + AI Guided Form Assistant)",
     lifespan=lifespan,
 )
 
@@ -85,6 +102,7 @@ app.add_middleware(
 def root():
     return {
         "app": config.APP_NAME,
+        "version": "2.0.0",
         "status": "running",
         "agent_fee_inr": config.AGENT_ASSIST_FEE_INR,
         "disclaimer_hi": config.DISCLAIMER_HI,
@@ -98,7 +116,89 @@ def health():
         "ok": True,
         "db_mode": "postgresql" if db.is_postgres() else "sqlite",
         "storage_mode": "supabase" if storage._use_supabase_storage() else "local_signed",
+        "ai_gemini_configured": bool(config.GEMINI_API_KEY),
     }
+
+
+# ================= USER PROFILES (ZERO-SMS PHONE + PIN) =================
+@app.post(
+    "/api/users/register",
+    response_model=UserAuthResponse,
+    status_code=201,
+    dependencies=[Depends(rate_limit(20, 60))],
+)
+def user_register(payload: UserRegisterRequest):
+    try:
+        user = db.create_user(payload.model_dump())
+    except ValueError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    token = create_user_token(user["id"], user["phone"], user["name"])
+    _, stats = db.get_user_orders_and_stats(user["phone"])
+    return {"access_token": token, "token_type": "bearer", "user": user, "stats": stats}
+
+
+@app.post(
+    "/api/users/login",
+    response_model=UserAuthResponse,
+    dependencies=[Depends(rate_limit(15, 60))],
+)
+def user_login(payload: UserLoginRequest):
+    raw = db.get_user_by_phone(payload.phone)
+    if not raw or not verify_password(payload.pin, raw["pin_hash"]):
+        raise HTTPException(status_code=401, detail="मोबाइल नंबर या पिन गलत है।")
+    user = db._format_user(raw)
+    token = create_user_token(user["id"], user["phone"], user["name"])
+    _, stats = db.get_user_orders_and_stats(user["phone"])
+    return {"access_token": token, "token_type": "bearer", "user": user, "stats": stats}
+
+
+@app.get("/api/users/me", response_model=UserMeResponse)
+def user_me(current: Dict = Depends(get_current_user)):
+    user = db.get_user_by_id(current["user_id"])
+    if not user:
+        raise HTTPException(status_code=404, detail="यूज़र प्रोफाइल नहीं मिला।")
+    _, stats = db.get_user_orders_and_stats(user["phone"])
+    return {"user": user, "stats": stats}
+
+
+@app.patch("/api/users/me", response_model=UserMeResponse)
+def user_update(payload: UserUpdateRequest, current: Dict = Depends(get_current_user)):
+    user = db.update_user(current["user_id"], payload.model_dump(exclude_unset=True))
+    if not user:
+        raise HTTPException(status_code=404, detail="यूज़र प्रोफाइल नहीं मिला।")
+    _, stats = db.get_user_orders_and_stats(user["phone"])
+    return {"user": user, "stats": stats}
+
+
+@app.get("/api/users/me/orders", response_model=List[OrderOut])
+def user_my_orders(current: Dict = Depends(get_current_user)):
+    user = db.get_user_by_id(current["user_id"])
+    if not user:
+        raise HTTPException(status_code=404, detail="यूज़र प्रोफाइल नहीं मिला।")
+    orders, _ = db.get_user_orders_and_stats(user["phone"])
+    return orders
+
+
+# ================= AI ASSISTANT =================
+@app.post("/api/ai/prepare-form", response_model=AiPrepareFormResponse)
+def ai_prepare_form(payload: AiPrepareFormRequest):
+    scheme = db.get_scheme(payload.scheme_id)
+    if not scheme:
+        raise HTTPException(status_code=404, detail="योजना नहीं मिली।")
+    profile = payload.model_dump()
+    if payload.tracking_code:
+        order = db.get_order_by_tracking(payload.tracking_code)
+        if order:
+            profile["citizen_name"] = profile.get("citizen_name") or order["citizen_name"]
+            profile["citizen_phone"] = profile.get("citizen_phone") or order["citizen_phone"]
+            profile["state_code"] = profile.get("state_code") or order["state_code"]
+            profile["district"] = profile.get("district") or order.get("district")
+    return ai_assistant.build_form_assistant_plan(scheme, profile, lang=payload.lang)
+
+
+@app.post("/api/ai/sync-schemes")
+def ai_sync_schemes(admin: Dict = Depends(require_admin_or_cron_key)):
+    return ai_assistant.check_live_scheme_updates()
 
 
 # ================= SCHEMES & ELIGIBILITY =================
@@ -239,7 +339,7 @@ def access_signed_file(token: str = Query(...)):
     return FileResponse(path=local_path, filename=data["filename"])
 
 
-# ================= MULTI-AGENT AUTH & DASHBOARD =================
+# ================= BACKGROUND OPS / ADMIN ENDPOINTS =================
 @app.post(
     "/api/agent/login",
     response_model=AgentLoginResponse,
@@ -306,7 +406,7 @@ def agent_request_otp(
     res = db.request_otp(
         tracking_code=tracking_code,
         agent_id=agent["agent_id"],
-        agent_name=agent.get("name", "Agent"),
+        agent_name=agent.get("name", "Admin"),
     )
     if not res:
         raise HTTPException(status_code=404, detail="ऑर्डर नहीं मिला।")
@@ -324,7 +424,7 @@ def agent_update_status(
         status=payload.status,
         message_hi=payload.message_hi,
         agent_id=agent["agent_id"],
-        agent_name=agent.get("name", "Agent"),
+        agent_name=agent.get("name", "Admin"),
     )
     if not updated:
         raise HTTPException(status_code=404, detail="ऑर्डर नहीं मिला।")
@@ -357,7 +457,6 @@ async def agent_upload_receipt(
     return updated
 
 
-# ================= ADMIN ENDPOINTS =================
 @app.post("/api/admin/agents", response_model=AgentOut)
 def admin_upsert_agent(
     payload: AgentCreateRequest,

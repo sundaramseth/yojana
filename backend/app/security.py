@@ -3,7 +3,7 @@ import hmac
 import os
 import time
 from collections import defaultdict, deque
-from typing import Deque, Dict, Optional
+from typing import Deque, Dict
 
 import jwt
 from fastapi import HTTPException, Request
@@ -31,6 +31,7 @@ def verify_password(password: str, stored_hash: str) -> bool:
 def create_agent_token(agent_id: str, role: str, state_scope: str, name: str) -> str:
     now = int(time.time())
     payload = {
+        "purpose": "agent",
         "sub": agent_id,
         "agent_id": agent_id,
         "role": role,
@@ -44,11 +45,40 @@ def create_agent_token(agent_id: str, role: str, state_scope: str, name: str) ->
 
 def decode_agent_token(token: str) -> Dict:
     try:
-        return jwt.decode(token, JWT_SECRET, algorithms=["HS256"])
+        data = jwt.decode(token, JWT_SECRET, algorithms=["HS256"])
+        if data.get("purpose") == "user":
+            raise HTTPException(status_code=403, detail="एडमिन/एजेंट टोकन आवश्यक है।")
+        return data
     except jwt.ExpiredSignatureError:
         raise HTTPException(status_code=401, detail="सेशन समाप्त हो गया है, कृपया फिर से लॉगिन करें।")
     except jwt.InvalidTokenError:
         raise HTTPException(status_code=401, detail="अमान्य ऑथेंटिकेशन टोकन।")
+
+
+def create_user_token(user_id: str, phone: str, name: str) -> str:
+    now = int(time.time())
+    payload = {
+        "purpose": "user",
+        "sub": user_id,
+        "user_id": user_id,
+        "phone": phone,
+        "name": name,
+        "iat": now,
+        "exp": now + (JWT_EXPIRE_MINUTES * 60),
+    }
+    return jwt.encode(payload, JWT_SECRET, algorithm="HS256")
+
+
+def decode_user_token(token: str) -> Dict:
+    try:
+        data = jwt.decode(token, JWT_SECRET, algorithms=["HS256"])
+        if data.get("purpose") != "user":
+            raise HTTPException(status_code=403, detail="यूज़र लॉगिन टोकन आवश्यक है।")
+        return data
+    except jwt.ExpiredSignatureError:
+        raise HTTPException(status_code=401, detail="सेशन समाप्त हो गया है, कृपया फिर से लॉगिन करें।")
+    except jwt.InvalidTokenError:
+        raise HTTPException(status_code=401, detail="अमान्य यूज़र टोकन।")
 
 
 def create_signed_file_token(bucket: str, storage_path: str, filename: str, expires_in: int = 300) -> str:

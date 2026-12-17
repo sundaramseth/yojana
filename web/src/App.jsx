@@ -6,13 +6,15 @@ import {
   Search,
   ShieldAlert,
   Sparkles,
+  User,
 } from 'lucide-react';
 import { api } from './api';
 import hi from './i18n/hi.json';
 import en from './i18n/en.json';
 import ApplyWizardModal from './components/ApplyWizardModal';
 import TrackSection from './components/TrackSection';
-import AgentDashboard from './components/AgentDashboard';
+import UserProfile from './components/UserProfile';
+import AiAssistantPanel from './components/AiAssistantPanel';
 
 const CATEGORIES = [
   { id: 'all', hi: 'सभी', en: 'All' },
@@ -31,7 +33,7 @@ export default function App() {
   const dict = lang === 'hi' ? hi : en;
   const t = (k) => dict[k] || k;
 
-  const [activeTab, setActiveTab] = useState('citizen'); // citizen | track | agent
+  const [activeTab, setActiveTab] = useState('citizen'); // citizen | track | profile
   const [stateFilter, setStateFilter] = useState('UP'); // UP | MP | ALL
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -51,6 +53,45 @@ export default function App() {
 
   const [selectedScheme, setSelectedScheme] = useState(null);
   const [trackedInitialOrder, setTrackedInitialOrder] = useState(null);
+
+  // User Profile Auth (Zero-SMS Phone + PIN JWT)
+  const [userToken, setUserToken] = useState(() => localStorage.getItem('yojana_user_jwt') || '');
+  const [currentUser, setCurrentUser] = useState(null);
+
+  // Standalone AI Assistant modal (launched from Profile or Orders)
+  const [aiModalTarget, setAiModalTarget] = useState(null); // { schemeId, trackingCode }
+
+  useEffect(() => {
+    if (!userToken) {
+      setCurrentUser(null);
+      return;
+    }
+    api
+      .userMe(userToken)
+      .then((res) => {
+        setCurrentUser(res.user);
+        if (res.user?.state_code && stateFilter === 'UP' && res.user.state_code === 'MP') {
+          setStateFilter('MP');
+        }
+      })
+      .catch(() => {
+        localStorage.removeItem('yojana_user_jwt');
+        setUserToken('');
+        setCurrentUser(null);
+      });
+  }, [userToken]);
+
+  const handleAuthSuccess = (token, user) => {
+    localStorage.setItem('yojana_user_jwt', token);
+    setUserToken(token);
+    setCurrentUser(user);
+  };
+
+  const handleLogout = () => {
+    localStorage.removeItem('yojana_user_jwt');
+    setUserToken('');
+    setCurrentUser(null);
+  };
 
   const toggleLanguage = () => {
     const next = lang === 'hi' ? 'en' : 'hi';
@@ -135,7 +176,9 @@ export default function App() {
             <button
               onClick={() => setActiveTab('citizen')}
               className={`px-3.5 min-h-[40px] rounded-xl text-sm font-bold transition ${
-                activeTab === 'citizen' ? 'bg-white text-[#1D4ED8]' : 'bg-blue-800/70 text-white hover:bg-blue-900'
+                activeTab === 'citizen'
+                  ? 'bg-white text-[#1D4ED8]'
+                  : 'bg-blue-800/70 text-white hover:bg-blue-900'
               }`}
             >
               {t('navCitizen')}
@@ -143,18 +186,23 @@ export default function App() {
             <button
               onClick={() => setActiveTab('track')}
               className={`px-3.5 min-h-[40px] rounded-xl text-sm font-bold transition ${
-                activeTab === 'track' ? 'bg-white text-[#1D4ED8]' : 'bg-blue-800/70 text-white hover:bg-blue-900'
+                activeTab === 'track'
+                  ? 'bg-white text-[#1D4ED8]'
+                  : 'bg-blue-800/70 text-white hover:bg-blue-900'
               }`}
             >
               {t('navTrack')}
             </button>
             <button
-              onClick={() => setActiveTab('agent')}
-              className={`px-3.5 min-h-[40px] rounded-xl text-sm font-bold transition ${
-                activeTab === 'agent' ? 'bg-white text-[#1D4ED8]' : 'bg-blue-800/70 text-white hover:bg-blue-900'
+              onClick={() => setActiveTab('profile')}
+              className={`inline-flex items-center gap-1.5 px-3.5 min-h-[40px] rounded-xl text-sm font-bold transition ${
+                activeTab === 'profile'
+                  ? 'bg-white text-[#1D4ED8]'
+                  : 'bg-blue-800/70 text-white hover:bg-blue-900'
               }`}
             >
-              {t('navAgent')}
+              <User className="w-4 h-4" />
+              {currentUser ? currentUser.name.split(' ')[0] : t('navProfile')}
             </button>
           </div>
         </div>
@@ -173,12 +221,16 @@ export default function App() {
             {/* Hero + 2-Tap State Selector */}
             <section className="bg-white rounded-2xl border border-[#E2E8F0] p-5 sm:p-6 shadow-sm space-y-5">
               <div>
-                <h1 className="text-2xl sm:text-3xl font-bold text-[#0F172A]">{t('heroTitle')}</h1>
+                <h1 className="text-2xl sm:text-3xl font-bold text-[#0F172A]">
+                  {t('heroTitle')}
+                </h1>
                 <p className="text-base text-[#475569] mt-1">{t('heroSubtitle')}</p>
               </div>
 
               <div>
-                <div className="text-xs font-bold uppercase text-[#475569] mb-2">{t('selectState')}</div>
+                <div className="text-xs font-bold uppercase text-[#475569] mb-2">
+                  {t('selectState')}
+                </div>
                 <div className="grid grid-cols-3 gap-2.5 max-w-xl">
                   {[
                     { id: 'UP', label: t('stateUP') },
@@ -201,7 +253,10 @@ export default function App() {
               </div>
 
               {/* 3-Question Eligibility Finder */}
-              <form onSubmit={handleEligibilitySearch} className="pt-4 border-t border-[#E2E8F0]">
+              <form
+                onSubmit={handleEligibilitySearch}
+                className="pt-4 border-t border-[#E2E8F0]"
+              >
                 <div className="flex items-center justify-between flex-wrap gap-2 mb-3">
                   <div className="text-sm font-bold text-[#0F172A] flex items-center gap-1.5">
                     <Sparkles className="w-4 h-4 text-[#EA580C]" /> {t('eligTitle')}
@@ -211,7 +266,12 @@ export default function App() {
                       type="button"
                       onClick={() => {
                         setEligActive(false);
-                        setEligForm({ age: '', gender: 'all', occupation: 'all', income: '' });
+                        setEligForm({
+                          age: '',
+                          gender: 'all',
+                          occupation: 'all',
+                          income: '',
+                        });
                         fetchSchemes({ state: stateFilter, category: categoryFilter });
                       }}
                       className="text-xs font-bold text-[#1D4ED8] underline"
@@ -237,18 +297,30 @@ export default function App() {
                     className="rounded-xl border border-[#E2E8F0] px-3 min-h-[48px] text-sm bg-[#F8FAFC]"
                   >
                     <option value="all">{t('genderLabel')}: All</option>
-                    <option value="female">{lang === 'hi' ? 'महिला (Female)' : 'Female'}</option>
-                    <option value="male">{lang === 'hi' ? 'पुरुष (Male)' : 'Male'}</option>
+                    <option value="female">
+                      {lang === 'hi' ? 'महिला (Female)' : 'Female'}
+                    </option>
+                    <option value="male">
+                      {lang === 'hi' ? 'पुरुष (Male)' : 'Male'}
+                    </option>
                   </select>
                   <select
                     value={eligForm.occupation}
-                    onChange={(e) => setEligForm({ ...eligForm, occupation: e.target.value })}
+                    onChange={(e) =>
+                      setEligForm({ ...eligForm, occupation: e.target.value })
+                    }
                     className="rounded-xl border border-[#E2E8F0] px-3 min-h-[48px] text-sm bg-[#F8FAFC]"
                   >
                     <option value="all">{t('occLabel')}: All</option>
-                    <option value="student">{lang === 'hi' ? 'छात्र (Student)' : 'Student'}</option>
-                    <option value="farmer">{lang === 'hi' ? 'किसान (Farmer)' : 'Farmer'}</option>
-                    <option value="unemployed">{lang === 'hi' ? 'बेरोजगार / युवा' : 'Job Seeker'}</option>
+                    <option value="student">
+                      {lang === 'hi' ? 'छात्र (Student)' : 'Student'}
+                    </option>
+                    <option value="farmer">
+                      {lang === 'hi' ? 'किसान (Farmer)' : 'Farmer'}
+                    </option>
+                    <option value="unemployed">
+                      {lang === 'hi' ? 'बेरोजगार / युवा' : 'Job Seeker'}
+                    </option>
                   </select>
                   <input
                     type="number"
@@ -304,7 +376,9 @@ export default function App() {
               <div className="text-center py-12 text-[#475569]">Loading schemes...</div>
             ) : filteredSchemes.length === 0 ? (
               <div className="text-center py-12 bg-white rounded-2xl border border-[#E2E8F0] text-[#475569]">
-                {lang === 'hi' ? 'कोई योजना नहीं मिली। फ़िल्टर बदलकर देखें।' : 'No matching schemes found.'}
+                {lang === 'hi'
+                  ? 'कोई योजना नहीं मिली। फ़िल्टर बदलकर देखें।'
+                  : 'No matching schemes found.'}
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -362,13 +436,30 @@ export default function App() {
           <TrackSection initialOrder={trackedInitialOrder} lang={lang} t={t} />
         )}
 
-        {/* ================= AGENT PORTAL ================= */}
-        {activeTab === 'agent' && <AgentDashboard lang={lang} t={t} />}
+        {/* ================= USER PROFILE ================= */}
+        {activeTab === 'profile' && (
+          <UserProfile
+            userToken={userToken}
+            currentUser={currentUser}
+            lang={lang}
+            t={t}
+            onAuthSuccess={handleAuthSuccess}
+            onLogout={handleLogout}
+            onOpenAiAssistant={(schemeId, trackingCode) =>
+              setAiModalTarget({ schemeId, trackingCode })
+            }
+            onGoToTrack={(order) => {
+              setTrackedInitialOrder(order);
+              setActiveTab('track');
+            }}
+          />
+        )}
       </main>
 
       {selectedScheme && (
         <ApplyWizardModal
           scheme={selectedScheme}
+          currentUser={currentUser}
           lang={lang}
           t={t}
           onClose={() => setSelectedScheme(null)}
@@ -378,6 +469,21 @@ export default function App() {
             setActiveTab('track');
           }}
         />
+      )}
+
+      {aiModalTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
+          <div className="max-w-2xl w-full max-h-[92vh] overflow-y-auto">
+            <AiAssistantPanel
+              schemeId={aiModalTarget.schemeId}
+              trackingCode={aiModalTarget.trackingCode}
+              profile={currentUser}
+              lang={lang}
+              t={t}
+              onClose={() => setAiModalTarget(null)}
+            />
+          </div>
+        </div>
       )}
 
       <footer className="bg-white border-t border-[#E2E8F0] py-4 px-4 text-center text-xs text-[#475569]">

@@ -15,6 +15,7 @@ os.environ["SQLITE_DB_PATH"] = TEMP_DB
 os.environ["UPLOAD_DIR"] = TEMP_UPLOADS
 os.environ["DATABASE_URL"] = ""
 os.environ["SUPABASE_URL"] = ""
+os.environ["GEMINI_API_KEY"] = ""
 os.environ["DEFAULT_AGENT_PHONE"] = "9999999999"
 os.environ["DEFAULT_AGENT_PASSWORD"] = "AdminPass@123"
 os.environ["ADMIN_CRON_KEY"] = "test-cron-key"
@@ -51,9 +52,11 @@ def test_health_and_disclaimer(client):
     assert h.status_code == 200
     assert h.json()["ok"] is True
     assert h.json()["db_mode"] == "sqlite"
+    assert h.json()["ai_gemini_configured"] is False
 
     r = client.get("/")
     assert r.status_code == 200
+    assert r.json()["version"] == "2.0.0"
     assert "सरकारी ऐप" in r.json()["disclaimer_hi"]
 
 
@@ -164,6 +167,8 @@ def test_full_citizen_agent_signed_url_otp_and_dpdp_cleanup(client):
 
     pay_res = client.post(f"/api/applications/{code}/confirm-payment", json={"upi_utr": "412345678901"})
     assert pay_res.status_code == 200
+    assert pay_res.json()["payment_status"] == "PAID"
+    assert pay_res.json()["status"] == "FILLING"
 
     login_res = client.post("/api/agent/login", json={"phone": "9999999999", "password": "AdminPass@123"})
     headers = {"Authorization": f"Bearer {login_res.json()['access_token']}"}
@@ -213,6 +218,126 @@ def test_full_citizen_agent_signed_url_otp_and_dpdp_cleanup(client):
     after = client.post("/api/citizen/lookup", json={"phone": "9123456789", "tracking_code": code}).json()
     assert len(after["documents"]) == 0
     assert after["receipt"] is not None
+
+
+def test_user_profile_register_login_and_order_linking(client):
+    # Create a guest manual order before registering
+    guest_order = client.post(
+        "/api/applications",
+        json={
+            "scheme_id": "central-pm-kisan",
+            "citizen_name": "अमित वर्मा",
+            "citizen_phone": "9811223344",
+            "state_code": "UP",
+            "district": "लखनऊ",
+            "mode": "SELF_FREE",
+            "dpdp_consent": True,
+        },
+    )
+    assert guest_order.status_code == 201
+
+    # Register user with same phone -> should auto-link prior order
+    reg = client.post(
+        "/api/users/register",
+        json={
+            "phone": "9811223344",
+            "name": "अमित वर्मा",
+            "pin": "1234",
+            "state_code": "UP",
+            "district": "लखनऊ",
+            "age": 34,
+            "gender": "male",
+            "occupation": "farmer",
+            "annual_income_inr": 120000,
+        },
+    )
+    assert reg.status_code == 201
+    reg_data = reg.json()
+    user_token = reg_data["access_token"]
+    assert reg_data["stats"]["total_orders"] == 1
+    assert reg_data["stats"]["manual_count"] == 1
+
+    # Duplicate phone returns 409
+    dup = client.post(
+        "/api/users/register",
+        json={"phone": "9811223344", "name": "अमित वर्मा", "pin": "1234", "state_code": "UP"},
+    )
+    assert dup.status_code == 409
+
+    # Login with wrong PIN fails
+    bad_login = client.post("/api/users/login", json={"phone": "9811223344", "pin": "9999"})
+    assert bad_login.status_code == 401
+
+    # Login with valid PIN succeeds
+    login = client.post("/api/users/login", json={"phone": "9811223344", "pin": "1234"})
+    assert login.status_code == 200
+    headers = {"Authorization": f"Bearer {user_token}"}
+
+    # User token must NOT work on agent endpoints
+    assert client.get("/api/agent/orders", headers=headers).status_code in (401, 403)
+
+    # Create a paid order and confirm payment -> stats reflect both
+    paid_order = client.post(
+        "/api/applications",
+        json={
+            "scheme_id": "up-ration-card",
+            "citizen_name": "अमित वर्मा",
+            "citizen_phone": "9811223344",
+            "state_code": "UP",
+            "district": "लखनऊ",
+            "mode": "AGENT_PAID",
+            "dpdp_consent": True,
+        },
+    )
+    assert paid_order.status_code == 201
+    paid_code = paid_order.json()["tracking_code"]
+    pay_res = client.post(f"/api/applications/{paid_code}/confirm-payment", json={"upi_utr": "556677889900"})
+    assert pay_res.status_code == 200
+    assert pay_res.json()["status"] == "FILLING"
+
+    # Update profile
+    upd = client.patch("/api/users/me", headers=headers, json={"district": "कानपुर", "age": 35})
+    assert upd.status_code == 200
+    assert upd.json()["user"]["district"] == "कानपुर"
+    assert upd.json()["stats"]["total_orders"] == 2
+    assert upd.json()["stats"]["manual_count"] == 1
+    assert upd.json()["stats"]["ai_assisted_count"] == 1
+    assert upd.json()["stats"]["paid_total_inr"] == 50
+
+    orders = client.get("/api/users/me/orders", headers=headers)
+    assert orders.status_code == 200
+    assert len(orders.json()) == 2
+
+
+def test_ai_form_assistant_and_sync_endpoint(client):
+    plan = client.post(
+        "/api/ai/prepare-form",
+        json={
+            "scheme_id": "mp-ladli-behna",
+            "citizen_name": "रेखा पटेल",
+            "citizen_phone": "9876543210",
+            "state_code": "MP",
+            "district": "इंदौर",
+            "age": 29,
+            "gender": "female",
+            "annual_income_inr": 150000,
+            "lang": "hi",
+        },
+    )
+    assert plan.status_code == 200
+    data = plan.json()
+    assert data["scheme_id"] == "mp-ladli-behna"
+    assert data["official_url"].startswith("http")
+    assert len(data["prepared_fields"]) >= 3
+    assert len(data["document_checklist"]) >= 1
+    assert len(data["guided_steps"]) >= 1
+    assert "CAPTCHA" in data["captcha_otp_note_en"]
+
+    # Sync endpoint requires admin/cron key
+    assert client.post("/api/ai/sync-schemes").status_code == 403
+    sync = client.post("/api/ai/sync-schemes", headers={"X-Admin-Key": "test-cron-key"})
+    assert sync.status_code == 200
+    assert sync.json()["configured"] is False
 
 
 def test_rate_limiting_on_login(client):

@@ -16,11 +16,13 @@ SUPABASE_URL = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
 SUPABASE_SERVICE_KEY = os.getenv("SUPABASE_SERVICE_KEY", "").strip()
 UPLOAD_DIR = os.getenv("UPLOAD_DIR", "uploads")
 
-JWT_SECRET = os.getenv("JWT_SECRET", "dev-only-insecure-secret-change-me-in-prod")
-JWT_EXPIRE_MINUTES = int(os.getenv("JWT_EXPIRE_MINUTES", "720"))
+JWT_SECRET = os.getenv("JWT_SECRET", "dev-only-insecure-secret-change-me-in-prod-32bytes")
+JWT_EXPIRE_MINUTES = int(os.getenv("JWT_EXPIRE_MINUTES", "10080"))  # 7 days for easy user experience
 DEFAULT_AGENT_PHONE = os.getenv("DEFAULT_AGENT_PHONE", "9999999999")
 DEFAULT_AGENT_PASSWORD = os.getenv("DEFAULT_AGENT_PASSWORD", "ChangeMe@123")
 ADMIN_CRON_KEY = os.getenv("ADMIN_CRON_KEY", "dev-admin-cron-key")
+
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 
 MERCHANT_UPI_ID = os.getenv("MERCHANT_UPI_ID", "your-upi-id@okicici")
 MERCHANT_NAME = os.getenv("MERCHANT_NAME", "Yojana Sahayak")

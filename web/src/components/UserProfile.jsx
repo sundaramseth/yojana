@@ -1,0 +1,622 @@
+import { useEffect, useState } from 'react';
+import {
+  Bot,
+  CheckCircle2,
+  Download,
+  FileText,
+  IndianRupee,
+  LogOut,
+  Save,
+  User,
+  UserPlus,
+} from 'lucide-react';
+import { api } from '../api';
+
+const STATUS_LABELS = {
+  SUBMITTED: { hi: 'दर्ज हुआ', en: 'Submitted', cls: 'bg-blue-50 text-[#1D4ED8] border-blue-200' },
+  DOCS_CHECKED: { hi: 'कागज़ जांचे गए', en: 'Docs Checked', cls: 'bg-indigo-50 text-indigo-700 border-indigo-200' },
+  FILLING: { hi: 'AI सहायक सक्रिय', en: 'AI Active', cls: 'bg-orange-50 text-[#EA580C] border-orange-200' },
+  OTP_REQUIRED: { hi: 'OTP जरूरी', en: 'OTP Needed', cls: 'bg-amber-50 text-amber-800 border-amber-200' },
+  COMPLETED: { hi: 'पूरा हुआ', en: 'Completed', cls: 'bg-green-50 text-[#15803D] border-green-200' },
+  REJECTED: { hi: 'रद्द', en: 'Rejected', cls: 'bg-rose-50 text-rose-700 border-rose-200' },
+};
+
+export default function UserProfile({
+  userToken,
+  currentUser,
+  lang,
+  t,
+  onAuthSuccess,
+  onLogout,
+  onOpenAiAssistant,
+  onGoToTrack,
+}) {
+  const [authTab, setAuthTab] = useState('login'); // login | register
+  const [authError, setAuthError] = useState('');
+  const [authBusy, setAuthBusy] = useState(false);
+
+  const [loginForm, setLoginForm] = useState({ phone: '', pin: '' });
+  const [regForm, setRegForm] = useState({
+    name: '',
+    phone: '',
+    pin: '',
+    state_code: 'UP',
+    district: '',
+    age: '',
+    gender: 'all',
+    occupation: 'all',
+    annual_income_inr: '',
+  });
+
+  const [stats, setStats] = useState({
+    total_orders: 0,
+    manual_count: 0,
+    ai_assisted_count: 0,
+    completed_count: 0,
+    paid_total_inr: 0,
+  });
+  const [orders, setOrders] = useState([]);
+  const [loadingProfile, setLoadingProfile] = useState(false);
+
+  const [editForm, setEditForm] = useState({
+    name: '',
+    state_code: 'UP',
+    district: '',
+    age: '',
+    gender: 'all',
+    occupation: 'all',
+    annual_income_inr: '',
+  });
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [savedMsg, setSavedMsg] = useState('');
+
+  const loadAccountData = async (token) => {
+    if (!token) return;
+    setLoadingProfile(true);
+    try {
+      const [meRes, ordRes] = await Promise.all([
+        api.userMe(token),
+        api.userMyOrders(token),
+      ]);
+      setStats(meRes.stats || {});
+      setOrders(ordRes || []);
+      const u = meRes.user;
+      setEditForm({
+        name: u.name || '',
+        state_code: u.state_code || 'UP',
+        district: u.district || '',
+        age: u.age ?? '',
+        gender: u.gender || 'all',
+        occupation: u.occupation || 'all',
+        annual_income_inr: u.annual_income_inr ?? '',
+      });
+    } catch {
+      onLogout();
+    } finally {
+      setLoadingProfile(false);
+    }
+  };
+
+  useEffect(() => {
+    if (userToken) {
+      loadAccountData(userToken);
+    }
+  }, [userToken]);
+
+  const handleLogin = async (e) => {
+    e.preventDefault();
+    setAuthError('');
+    setAuthBusy(true);
+    try {
+      const res = await api.userLogin(loginForm.phone.trim(), loginForm.pin.trim());
+      setStats(res.stats || {});
+      onAuthSuccess(res.access_token, res.user);
+    } catch (err) {
+      setAuthError(err.message);
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleRegister = async (e) => {
+    e.preventDefault();
+    setAuthError('');
+    setAuthBusy(true);
+    try {
+      const payload = {
+        name: regForm.name.trim(),
+        phone: regForm.phone.trim(),
+        pin: regForm.pin.trim(),
+        state_code: regForm.state_code,
+        district: regForm.district.trim() || null,
+        age: regForm.age !== '' ? Number(regForm.age) : null,
+        gender: regForm.gender,
+        occupation: regForm.occupation,
+        annual_income_inr:
+          regForm.annual_income_inr !== '' ? Number(regForm.annual_income_inr) : null,
+        preferred_language: lang,
+      };
+      const res = await api.userRegister(payload);
+      setStats(res.stats || {});
+      onAuthSuccess(res.access_token, res.user);
+    } catch (err) {
+      setAuthError(err.message);
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleSaveProfile = async (e) => {
+    e.preventDefault();
+    setSavingProfile(true);
+    setSavedMsg('');
+    try {
+      const payload = {
+        name: editForm.name.trim(),
+        state_code: editForm.state_code,
+        district: editForm.district.trim() || null,
+        age: editForm.age !== '' ? Number(editForm.age) : null,
+        gender: editForm.gender,
+        occupation: editForm.occupation,
+        annual_income_inr:
+          editForm.annual_income_inr !== '' ? Number(editForm.annual_income_inr) : null,
+      };
+      const res = await api.userUpdate(payload, userToken);
+      setStats(res.stats || {});
+      onAuthSuccess(userToken, res.user);
+      setSavedMsg(lang === 'hi' ? 'प्रोफाइल सेव हो गया!' : 'Profile saved!');
+      setTimeout(() => setSavedMsg(''), 2500);
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
+  // ================= LOGGED OUT VIEW: PHONE + PIN =================
+  if (!userToken || !currentUser) {
+    return (
+      <div className="max-w-lg mx-auto bg-white rounded-2xl border border-[#E2E8F0] p-6 shadow-sm space-y-5">
+        <div className="text-center">
+          <div className="w-12 h-12 rounded-2xl bg-blue-50 text-[#1D4ED8] flex items-center justify-center mx-auto mb-3">
+            <User className="w-6 h-6" />
+          </div>
+          <h2 className="text-xl font-bold text-[#0F172A]">{t('profileTitle')}</h2>
+          <p className="text-sm text-[#475569] mt-1">
+            {lang === 'hi'
+              ? 'बिना SMS OTP के, सिर्फ मोबाइल नंबर और 4-अंक PIN से लॉगिन करें।'
+              : 'No SMS OTP needed — login with your mobile number and 4-digit PIN.'}
+          </p>
+        </div>
+
+        <div className="grid grid-cols-2 gap-2 p-1 bg-[#F8FAFC] rounded-xl border border-[#E2E8F0]">
+          <button
+            type="button"
+            onClick={() => {
+              setAuthTab('login');
+              setAuthError('');
+            }}
+            className={`min-h-[44px] rounded-lg text-sm font-bold transition ${
+              authTab === 'login' ? 'bg-[#1D4ED8] text-white' : 'text-[#475569]'
+            }`}
+          >
+            {t('profileLoginTab')}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setAuthTab('register');
+              setAuthError('');
+            }}
+            className={`min-h-[44px] rounded-lg text-sm font-bold transition ${
+              authTab === 'register' ? 'bg-[#1D4ED8] text-white' : 'text-[#475569]'
+            }`}
+          >
+            {t('profileRegisterTab')}
+          </button>
+        </div>
+
+        {authError && (
+          <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-sm">
+            {authError}
+          </div>
+        )}
+
+        {authTab === 'login' ? (
+          <form onSubmit={handleLogin} className="space-y-3.5">
+            <div>
+              <label className="block text-sm font-medium mb-1">
+                {lang === 'hi' ? 'मोबाइल नंबर' : 'Mobile Number'}
+              </label>
+              <input
+                required
+                type="tel"
+                minLength={10}
+                placeholder="10-digit mobile"
+                value={loginForm.phone}
+                onChange={(e) => setLoginForm({ ...loginForm, phone: e.target.value })}
+                className="w-full rounded-xl border border-[#E2E8F0] px-3 min-h-[48px] text-base"
+              />
+            </div>
+            <div>
+              <label className="block text-sm font-medium mb-1">
+                {lang === 'hi' ? '4-अंक का PIN / पासवर्ड' : '4-digit PIN / Password'}
+              </label>
+              <input
+                required
+                type="password"
+                minLength={4}
+                placeholder="••••"
+                value={loginForm.pin}
+                onChange={(e) => setLoginForm({ ...loginForm, pin: e.target.value })}
+                className="w-full rounded-xl border border-[#E2E8F0] px-3 min-h-[48px] text-base"
+              />
+            </div>
+            <button
+              disabled={authBusy}
+              type="submit"
+              className="w-full bg-[#EA580C] hover:bg-orange-700 disabled:opacity-60 text-white font-bold min-h-[48px] rounded-xl text-base"
+            >
+              {authBusy ? '...' : t('profileLoginTab')}
+            </button>
+          </form>
+        ) : (
+          <form onSubmit={handleRegister} className="space-y-3.5">
+            <div className="grid sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-sm font-medium mb-1">
+                  {lang === 'hi' ? 'पूरा नाम *' : 'Full Name *'}
+                </label>
+                <input
+                  required
+                  type="text"
+                  placeholder={lang === 'hi' ? 'रमेश कुमार' : 'Ramesh Kumar'}
+                  value={regForm.name}
+                  onChange={(e) => setRegForm({ ...regForm, name: e.target.value })}
+                  className="w-full rounded-xl border border-[#E2E8F0] px-3 min-h-[48px] text-base"
+                />
+              </div>
+              <div>
+                <label className="block text-sm font-medium mb-1">
+                  {lang === 'hi' ? 'मोबाइल नंबर *' : 'Mobile Number *'}
+                </label>
+                <input
+                  required
+                  type="tel"
+                  minLength={10}
+                  placeholder="10-digit mobile"
+                  value={regForm.phone}
+                  onChange={(e) => setRegForm({ ...regForm, phone: e.target.value })}
+                  className="w-full rounded-xl border border-[#E2E8F0] px-3 min-h-[48px] text-base"
+                />
+              </div>
+            </div>
+
+            <div className="grid sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-sm font-medium mb-1">
+                  {lang === 'hi' ? '4-अंक का PIN बनाएं *' : 'Create 4-digit PIN *'}
+                </label>
+                <input
+                  required
+                  type="password"
+                  minLength={4}
+                  placeholder="••••"
+                  value={regForm.pin}
+                  onChange={(e) => setRegForm({ ...regForm, pin: e.target.value })}
+                  className="w-full rounded-xl border border-[#E2E8F0] px-3 min-h-[48px] text-base"
+                />
+              </div>
+              <div>
+                <label className="block text-sm font-medium mb-1">
+                  {lang === 'hi' ? 'राज्य *' : 'State *'}
+                </label>
+                <select
+                  value={regForm.state_code}
+                  onChange={(e) => setRegForm({ ...regForm, state_code: e.target.value })}
+                  className="w-full rounded-xl border border-[#E2E8F0] px-3 min-h-[48px] text-base bg-white"
+                >
+                  <option value="UP">उत्तर प्रदेश (UP)</option>
+                  <option value="MP">मध्य प्रदेश (MP)</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="grid sm:grid-cols-2 gap-3">
+              <input
+                type="text"
+                placeholder={lang === 'hi' ? 'जिला / शहर (वैकल्पिक)' : 'District (Optional)'}
+                value={regForm.district}
+                onChange={(e) => setRegForm({ ...regForm, district: e.target.value })}
+                className="w-full rounded-xl border border-[#E2E8F0] px-3 min-h-[48px] text-sm"
+              />
+              <input
+                type="number"
+                min="0"
+                max="120"
+                placeholder={lang === 'hi' ? 'उम्र (वैकल्पिक)' : 'Age (Optional)'}
+                value={regForm.age}
+                onChange={(e) => setRegForm({ ...regForm, age: e.target.value })}
+                className="w-full rounded-xl border border-[#E2E8F0] px-3 min-h-[48px] text-sm"
+              />
+            </div>
+
+            <button
+              disabled={authBusy}
+              type="submit"
+              className="w-full inline-flex items-center justify-center gap-2 bg-[#EA580C] hover:bg-orange-700 disabled:opacity-60 text-white font-bold min-h-[48px] rounded-xl text-base"
+            >
+              <UserPlus className="w-4 h-4" />
+              {authBusy ? '...' : t('profileRegisterTab')}
+            </button>
+          </form>
+        )}
+      </div>
+    );
+  }
+
+  // ================= LOGGED IN VIEW: STATS + PROFILE + ORDERS =================
+  return (
+    <div className="space-y-6">
+      {/* Header Banner */}
+      <div className="bg-white rounded-2xl border border-[#E2E8F0] p-5 shadow-sm flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <div className="w-12 h-12 rounded-2xl bg-[#1D4ED8] text-white flex items-center justify-center font-bold text-lg">
+            {(currentUser.name || 'U').slice(0, 1)}
+          </div>
+          <div>
+            <h2 className="text-xl font-bold text-[#0F172A]">{currentUser.name}</h2>
+            <p className="text-xs text-[#475569]">
+              {currentUser.phone} • {currentUser.state_code}
+              {currentUser.district ? ` (${currentUser.district})` : ''}
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={onLogout}
+          className="inline-flex items-center gap-1.5 px-4 min-h-[42px] rounded-xl border border-[#E2E8F0] text-sm font-bold text-[#475569] hover:text-rose-700 hover:border-rose-200"
+        >
+          <LogOut className="w-4 h-4" /> {t('logoutBtn')}
+        </button>
+      </div>
+
+      {/* 4 Stat Cards */}
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+        <div className="bg-white rounded-2xl border border-[#E2E8F0] p-4 shadow-sm">
+          <div className="text-xs font-bold text-[#475569]">
+            {lang === 'hi' ? 'कुल आवेदन' : 'Total Orders'}
+          </div>
+          <div className="text-2xl font-bold text-[#1D4ED8] mt-1">
+            {stats.total_orders || 0}
+          </div>
+        </div>
+        <div className="bg-white rounded-2xl border border-[#E2E8F0] p-4 shadow-sm">
+          <div className="text-xs font-bold text-[#475569]">
+            {lang === 'hi' ? 'खुद भरे (₹0)' : 'Manual (₹0)'}
+          </div>
+          <div className="text-2xl font-bold text-[#0F172A] mt-1">
+            {stats.manual_count || 0}
+          </div>
+        </div>
+        <div className="bg-white rounded-2xl border border-[#E2E8F0] p-4 shadow-sm">
+          <div className="text-xs font-bold text-[#475569]">
+            {lang === 'hi' ? 'AI सहायक (₹50)' : 'AI Assisted (₹50)'}
+          </div>
+          <div className="text-2xl font-bold text-[#EA580C] mt-1">
+            {stats.ai_assisted_count || 0}
+          </div>
+        </div>
+        <div className="bg-white rounded-2xl border border-[#E2E8F0] p-4 shadow-sm">
+          <div className="text-xs font-bold text-[#475569]">
+            {lang === 'hi' ? 'कुल भुगतान' : 'Total Paid'}
+          </div>
+          <div className="text-2xl font-bold text-[#15803D] mt-1 inline-flex items-center">
+            <IndianRupee className="w-5 h-5" />
+            {stats.paid_total_inr || 0}
+          </div>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        {/* Saved Personal Info Form */}
+        <form
+          onSubmit={handleSaveProfile}
+          className="bg-white rounded-2xl border border-[#E2E8F0] p-5 shadow-sm space-y-3.5 h-fit"
+        >
+          <div className="font-bold text-base text-[#0F172A]">
+            {lang === 'hi' ? 'मेरी जानकारी (ऑटो-फिल के लिए)' : 'Saved Info (for Auto-Fill)'}
+          </div>
+          <input
+            required
+            type="text"
+            placeholder={lang === 'hi' ? 'पूरा नाम' : 'Full Name'}
+            value={editForm.name}
+            onChange={(e) => setEditForm({ ...editForm, name: e.target.value })}
+            className="w-full rounded-xl border border-[#E2E8F0] px-3 min-h-[44px] text-sm"
+          />
+          <div className="grid grid-cols-2 gap-2.5">
+            <select
+              value={editForm.state_code}
+              onChange={(e) => setEditForm({ ...editForm, state_code: e.target.value })}
+              className="rounded-xl border border-[#E2E8F0] px-3 min-h-[44px] text-sm bg-white"
+            >
+              <option value="UP">UP</option>
+              <option value="MP">MP</option>
+            </select>
+            <input
+              type="text"
+              placeholder={lang === 'hi' ? 'जिला' : 'District'}
+              value={editForm.district}
+              onChange={(e) => setEditForm({ ...editForm, district: e.target.value })}
+              className="rounded-xl border border-[#E2E8F0] px-3 min-h-[44px] text-sm"
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-2.5">
+            <input
+              type="number"
+              min="0"
+              max="120"
+              placeholder={lang === 'hi' ? 'उम्र' : 'Age'}
+              value={editForm.age}
+              onChange={(e) => setEditForm({ ...editForm, age: e.target.value })}
+              className="rounded-xl border border-[#E2E8F0] px-3 min-h-[44px] text-sm"
+            />
+            <select
+              value={editForm.gender}
+              onChange={(e) => setEditForm({ ...editForm, gender: e.target.value })}
+              className="rounded-xl border border-[#E2E8F0] px-3 min-h-[44px] text-sm bg-white"
+            >
+              <option value="all">{lang === 'hi' ? 'लिंग' : 'Gender'}</option>
+              <option value="female">{lang === 'hi' ? 'महिला' : 'Female'}</option>
+              <option value="male">{lang === 'hi' ? 'पुरुष' : 'Male'}</option>
+              <option value="other">{lang === 'hi' ? 'अन्य' : 'Other'}</option>
+            </select>
+          </div>
+          <div className="grid grid-cols-2 gap-2.5">
+            <select
+              value={editForm.occupation}
+              onChange={(e) => setEditForm({ ...editForm, occupation: e.target.value })}
+              className="rounded-xl border border-[#E2E8F0] px-3 min-h-[44px] text-sm bg-white"
+            >
+              <option value="all">{lang === 'hi' ? 'पेशा' : 'Occupation'}</option>
+              <option value="farmer">{lang === 'hi' ? 'किसान' : 'Farmer'}</option>
+              <option value="student">{lang === 'hi' ? 'छात्र' : 'Student'}</option>
+              <option value="unemployed">{lang === 'hi' ? 'युवा/बेरोजगार' : 'Job Seeker'}</option>
+            </select>
+            <input
+              type="number"
+              min="0"
+              step="10000"
+              placeholder={lang === 'hi' ? 'वार्षिक आय (₹)' : 'Annual Income (₹)'}
+              value={editForm.annual_income_inr}
+              onChange={(e) => setEditForm({ ...editForm, annual_income_inr: e.target.value })}
+              className="rounded-xl border border-[#E2E8F0] px-3 min-h-[44px] text-sm"
+            />
+          </div>
+
+          <button
+            disabled={savingProfile}
+            type="submit"
+            className="w-full inline-flex items-center justify-center gap-2 bg-[#1D4ED8] hover:bg-blue-800 text-white font-bold min-h-[46px] rounded-xl text-sm"
+          >
+            <Save className="w-4 h-4" />
+            {savingProfile
+              ? '...'
+              : lang === 'hi'
+              ? 'जानकारी सेव करें'
+              : 'Save Profile'}
+          </button>
+          {savedMsg && (
+            <div className="text-xs font-bold text-[#15803D] flex items-center gap-1 justify-center">
+              <CheckCircle2 className="w-4 h-4" /> {savedMsg}
+            </div>
+          )}
+        </form>
+
+        {/* Applications & Payment History */}
+        <div className="lg:col-span-2 space-y-3">
+          <div className="font-bold text-base text-[#0F172A]">
+            {lang === 'hi'
+              ? `मेरे आवेदन और रसीदें (${orders.length})`
+              : `My Applications & Receipts (${orders.length})`}
+          </div>
+
+          {loadingProfile ? (
+            <div className="bg-white rounded-2xl border border-[#E2E8F0] p-8 text-center text-sm text-[#475569]">
+              Loading...
+            </div>
+          ) : orders.length === 0 ? (
+            <div className="bg-white rounded-2xl border border-[#E2E8F0] p-8 text-center text-sm text-[#475569]">
+              {lang === 'hi'
+                ? 'अभी तक कोई आवेदन नहीं है। "योजनाएँ" टैब से अपना पहला आवेदन शुरू करें।'
+                : 'No applications yet. Start your first one from the Schemes tab.'}
+            </div>
+          ) : (
+            orders.map((ord) => {
+              const badge = STATUS_LABELS[ord.status] || {
+                hi: ord.status,
+                en: ord.status,
+                cls: 'bg-slate-100 text-slate-700 border-slate-200',
+              };
+              return (
+                <div
+                  key={ord.tracking_code}
+                  className="bg-white rounded-2xl border border-[#E2E8F0] p-4 shadow-sm space-y-3"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-mono font-bold text-[#1D4ED8]">
+                        {ord.tracking_code}
+                      </div>
+                      <div className="font-bold text-base text-[#0F172A]">
+                        {lang === 'hi'
+                          ? ord.scheme_name_hi || ord.scheme_id
+                          : ord.scheme_name_en || ord.scheme_id}
+                      </div>
+                    </div>
+                    <span
+                      className={`text-xs font-bold px-2.5 py-1 rounded-full border ${badge.cls}`}
+                    >
+                      {lang === 'hi' ? badge.hi : badge.en}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-[#475569]">
+                    <span className="px-2 py-0.5 rounded bg-slate-100 font-semibold">
+                      {ord.mode === 'AGENT_PAID'
+                        ? lang === 'hi'
+                          ? `AI सहायक (₹${ord.fee_inr})`
+                          : `AI Assisted (₹${ord.fee_inr})`
+                        : lang === 'hi'
+                        ? 'खुद भरें (₹0)'
+                        : 'Manual (₹0)'}
+                    </span>
+                    <span className="px-2 py-0.5 rounded bg-slate-100 font-semibold">
+                      {ord.payment_status === 'PAID'
+                        ? lang === 'hi'
+                          ? `भुगतान पूरा (UTR: ${ord.upi_utr || 'OK'})`
+                          : `Paid (UTR: ${ord.upi_utr || 'OK'})`
+                        : ord.mode === 'SELF_FREE'
+                        ? 'FREE'
+                        : lang === 'hi'
+                        ? 'पेमेंट बाकी'
+                        : 'Payment Pending'}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap gap-2 pt-2 border-t border-[#E2E8F0]">
+                    <button
+                      type="button"
+                      onClick={() => onOpenAiAssistant(ord.scheme_id, ord.tracking_code)}
+                      className="inline-flex items-center gap-1.5 bg-[#EA580C] hover:bg-orange-700 text-white font-bold px-3.5 min-h-[40px] rounded-xl text-xs"
+                    >
+                      <Bot className="w-4 h-4" /> {t('openAiAssistant')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onGoToTrack(ord)}
+                      className="inline-flex items-center gap-1.5 bg-blue-50 hover:bg-blue-100 text-[#1D4ED8] border border-blue-200 font-bold px-3.5 min-h-[40px] rounded-xl text-xs"
+                    >
+                      <FileText className="w-4 h-4" /> {t('navTrack')}
+                    </button>
+                    {ord.receipt?.signed_url && (
+                      <a
+                        href={api.resolveUrl(ord.receipt.signed_url)}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1.5 bg-[#15803D] text-white font-bold px-3.5 min-h-[40px] rounded-xl text-xs"
+                      >
+                        <Download className="w-4 h-4" /> {t('downloadReceipt')}
+                      </a>
+                    )}
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

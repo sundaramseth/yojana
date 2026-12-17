@@ -1,4 +1,5 @@
-const API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000';
+const rawBase = import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000';
+const API_BASE = rawBase.replace(/\/+$/, '');
 
 async function request(path, options = {}) {
   const isFormData = options.body instanceof FormData;
@@ -72,44 +73,40 @@ export const api = {
       body: JSON.stringify({ upi_utr: upiUtr }),
     }),
 
-  agentLogin: (phone, password) =>
-    request('/api/agent/login', {
+  // ================= USER PROFILE (v2.0.0) =================
+  userRegister: (payload) =>
+    request('/api/users/register', {
       method: 'POST',
-      body: JSON.stringify({ phone, password }),
+      body: JSON.stringify(payload),
     }),
 
-  getAgentOrders: (status, token) =>
-    request(status && status !== 'ALL' ? `/api/agent/orders?status=${status}` : '/api/agent/orders', {
+  userLogin: (phone, pin) =>
+    request('/api/users/login', {
+      method: 'POST',
+      body: JSON.stringify({ phone, pin }),
+    }),
+
+  userMe: (token) =>
+    request('/api/users/me', {
       headers: { Authorization: `Bearer ${token}` },
     }),
 
-  verifyAgentPayment: (trackingCode, token) =>
-    request(`/api/agent/orders/${encodeURIComponent(trackingCode)}/verify-payment`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}` },
-      body: JSON.stringify({ verified: true }),
-    }),
-
-  requestAgentOtp: (trackingCode, token) =>
-    request(`/api/agent/orders/${encodeURIComponent(trackingCode)}/request-otp`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}` },
-    }),
-
-  updateAgentOrderStatus: (trackingCode, payload, token) =>
-    request(`/api/agent/orders/${encodeURIComponent(trackingCode)}/status`, {
+  userUpdate: (payload, token) =>
+    request('/api/users/me', {
       method: 'PATCH',
       headers: { Authorization: `Bearer ${token}` },
       body: JSON.stringify(payload),
     }),
 
-  uploadAgentReceipt: (trackingCode, file, token) => {
-    const form = new FormData();
-    form.append('file', file);
-    return request(`/api/agent/orders/${encodeURIComponent(trackingCode)}/receipt`, {
-      method: 'POST',
+  userMyOrders: (token) =>
+    request('/api/users/me/orders', {
       headers: { Authorization: `Bearer ${token}` },
-      body: form,
-    });
-  },
+    }),
+
+  // ================= AI FORM ASSISTANT (v2.0.0) =================
+  aiPrepareForm: (payload) =>
+    request('/api/ai/prepare-form', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 };
