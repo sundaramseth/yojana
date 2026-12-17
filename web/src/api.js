@@ -7,10 +7,17 @@ async function request(path, options = {}) {
     ? { ...(options.headers || {}) }
     : { 'Content-Type': 'application/json', ...(options.headers || {}) };
 
-  const res = await fetch(`${API_BASE}${path}`, {
-    ...options,
-    headers,
-  });
+  let res;
+  try {
+    res = await fetch(`${API_BASE}${path}`, {
+      ...options,
+      headers,
+    });
+  } catch {
+    throw new Error(
+      'सर्वर से कनेक्शन नहीं हो पाया (Failed to fetch)। Render फ्री सर्वर जागने में 30-50 सेकंड लेता है—कृपया थोड़ी देर बाद दोबारा कोशिश करें।'
+    );
+  }
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: 'Server Error' }));
     const msg =
@@ -153,6 +160,26 @@ export const api = {
     }),
 
   // ================= AI FORM ASSISTANT =================
+  getSchemeDetail: (schemeId) =>
+    request(`/api/schemes/${encodeURIComponent(schemeId)}`),
+
+  aiVerifyDocument: (docType, file) => {
+    const form = new FormData();
+    form.append('doc_type', docType);
+    form.append('file', file, file.name || 'document.jpg');
+    return request('/api/ai/verify-document', {
+      method: 'POST',
+      body: form,
+    });
+  },
+
+  aiChat: (payload) =>
+    request('/api/ai/chat', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+
   aiPrepareForm: (payload) =>
     request('/api/ai/prepare-form', {
       method: 'POST',

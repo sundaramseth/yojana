@@ -5,6 +5,7 @@ import {
   Check,
   CheckSquare,
   Copy,
+  Send,
   ExternalLink,
   Volume2,
   VolumeX,
@@ -25,6 +26,9 @@ export default function AiAssistantPanel({
   const [error, setError] = useState('');
   const [copiedIdx, setCopiedIdx] = useState(null);
   const [speaking, setSpeaking] = useState(false);
+  const [chatInput, setChatInput] = useState('');
+  const [chatBusy, setChatBusy] = useState(false);
+  const [messages, setMessages] = useState([]);
 
   useEffect(() => {
     let active = true;
@@ -62,6 +66,29 @@ export default function AiAssistantPanel({
       }
     };
   }, [schemeId, trackingCode, lang]);
+
+  const handleChatSubmit = async (e) => {
+    e.preventDefault();
+    const q = chatInput.trim();
+    if (!q || chatBusy) return;
+    setMessages((prev) => [...prev, { role: 'user', text: q }]);
+    setChatInput('');
+    setChatBusy(true);
+    try {
+      const res = await api.aiChat({
+        scheme_id: schemeId,
+        message: q,
+        missing_docs: plan?.document_checklist || [],
+        profile: profile || {},
+        lang,
+      });
+      setMessages((prev) => [...prev, { role: 'ai', text: res.reply }]);
+    } catch (err) {
+      setMessages((prev) => [...prev, { role: 'ai', text: err.message }]);
+    } finally {
+      setChatBusy(false);
+    }
+  };
 
   const handleCopy = async (text, idx) => {
     try {
@@ -158,6 +185,20 @@ export default function AiAssistantPanel({
                     : plan.captcha_otp_note_en}
                 </p>
               </div>
+            </div>
+
+            {/* Chrome Auto-Fill Extension Info */}
+            <div className="bg-green-50 border border-green-300 rounded-xl p-3.5 text-xs sm:text-sm text-green-950 space-y-1">
+              <div className="font-bold">
+                {lang === 'hi'
+                  ? '⚡ 1-क्लिक ऑटो-फिल (Yojana Sahayak Chrome Extension)'
+                  : '⚡ 1-Click Auto-Fill (Yojana Sahayak Chrome Extension)'}
+              </div>
+              <p className="text-xs">
+                {lang === 'hi'
+                  ? 'ऊपर से आधिकारिक .gov.in पोर्टल खोलें → Chrome में Yojana Sahayak Extension दबाएं → "इस टैब में फॉर्म ऑटो-फिल करें" पर क्लिक करें। आपका पूरा डेटा अपने आप भर जाएगा; सिर्फ CAPTCHA, OTP और Submit आपको खुद करना होगा।'
+                  : 'Open the official .gov.in portal above → click the Yojana Sahayak Chrome Extension → click "Auto-Fill this tab". Your profile fills automatically; you enter CAPTCHA/OTP and Submit.'}
+              </p>
             </div>
 
             {/* Action Bar: Voice Read-Aloud + Direct .gov.in Portal */}
@@ -262,6 +303,55 @@ export default function AiAssistantPanel({
                   </span>
                 ))}
               </div>
+            </div>
+
+            {/* Interactive AI Chat */}
+            <div className="bg-blue-50/50 border border-blue-200 rounded-xl p-4 space-y-3">
+              <div className="font-bold text-sm text-[#1D4ED8] flex items-center gap-1.5">
+                <Bot className="w-4 h-4" />
+                {lang === 'hi'
+                  ? 'AI से सवाल पूछें (डॉक्यूमेंट / पात्रता / फॉर्म मदद)'
+                  : 'Ask AI (Docs / Eligibility / Form Help)'}
+              </div>
+
+              {messages.length > 0 && (
+                <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
+                  {messages.map((m, idx) => (
+                    <div
+                      key={idx}
+                      className={`p-2.5 rounded-xl text-xs sm:text-sm ${
+                        m.role === 'user'
+                          ? 'bg-[#1D4ED8] text-white ml-8'
+                          : 'bg-white text-[#0F172A] border border-[#E2E8F0] mr-6'
+                      }`}
+                    >
+                      {m.text}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <form onSubmit={handleChatSubmit} className="flex gap-2">
+                <input
+                  type="text"
+                  placeholder={
+                    lang === 'hi'
+                      ? 'जैसे: मेरे पास आय प्रमाण पत्र नहीं है, क्या करूँ?'
+                      : 'Ask any question about this scheme...'
+                  }
+                  value={chatInput}
+                  onChange={(e) => setChatInput(e.target.value)}
+                  className="flex-1 rounded-xl border border-[#E2E8F0] bg-white px-3 min-h-[44px] text-sm"
+                />
+                <button
+                  type="submit"
+                  disabled={chatBusy}
+                  className="bg-[#1D4ED8] hover:bg-blue-800 text-white font-bold px-4 min-h-[44px] rounded-xl inline-flex items-center gap-1 text-xs"
+                >
+                  <Send className="w-4 h-4" />
+                  {chatBusy ? '...' : lang === 'hi' ? 'भेजें' : 'Send'}
+                </button>
+              </form>
             </div>
 
             {/* Step-by-Step Guided Instructions */}

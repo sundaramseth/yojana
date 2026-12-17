@@ -121,7 +121,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title=config.APP_NAME,
-    version="2.2.0",
+    version="2.3.0",
     description="End-User Production API for Yojana Sahayak (Document Vault, Dedup, Payment Verification, AI Assistant)",
     lifespan=lifespan,
 )
@@ -139,7 +139,7 @@ app.add_middleware(
 def root():
     return {
         "app": config.APP_NAME,
-        "version": "2.2.0",
+        "version": "2.3.0",
         "status": "running",
         "agent_fee_inr": config.AGENT_ASSIST_FEE_INR,
         "disclaimer_hi": config.DISCLAIMER_HI,
@@ -324,6 +324,40 @@ def ai_prepare_form(payload: AiPrepareFormRequest):
             profile["state_code"] = profile.get("state_code") or order["state_code"]
             profile["district"] = profile.get("district") or order.get("district")
     return ai_assistant.build_form_assistant_plan(scheme, profile, lang=payload.lang)
+
+
+
+
+@app.post("/api/ai/verify-document")
+async def ai_verify_document(
+    doc_type: str = Form(...),
+    file: UploadFile = File(...),
+):
+    safe_name, ctype = _resolve_upload_file(file)
+    content = await file.read()
+    if len(content) > MAX_FILE_SIZE_BYTES:
+        raise HTTPException(status_code=400, detail="फाइल का आकार 5 MB से कम होना चाहिए।")
+    res = ai_assistant.verify_document_with_ai(doc_type, content, ctype)
+    res["filename"] = safe_name
+    return res
+
+
+@app.post("/api/ai/chat")
+def ai_chat(payload: dict):
+    scheme_id = str(payload.get("scheme_id") or "")
+    message = str(payload.get("message") or "").strip()
+    if not scheme_id or not message:
+        raise HTTPException(status_code=400, detail="scheme_id और message आवश्यक हैं।")
+    scheme = db.get_scheme(scheme_id)
+    if not scheme:
+        raise HTTPException(status_code=404, detail="योजना नहीं मिली।")
+    return ai_assistant.chat_with_scheme_ai(
+        scheme=scheme,
+        message=message,
+        missing_docs=payload.get("missing_docs") or [],
+        profile=payload.get("profile") or {},
+        lang=str(payload.get("lang") or "hi"),
+    )
 
 
 @app.post("/api/ai/sync-schemes")

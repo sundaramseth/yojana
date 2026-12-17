@@ -56,7 +56,7 @@ def test_health_and_disclaimer(client):
 
     r = client.get("/")
     assert r.status_code == 200
-    assert r.json()["version"] == "2.2.0"
+    assert r.json()["version"] == "2.3.0"
     assert "सरकारी ऐप" in r.json()["disclaimer_hi"]
 
 
@@ -471,3 +471,25 @@ def test_v22_ai_scheme_sanitizer_and_upsert(client):
     db._execute(conn, "DELETE FROM schemes WHERE id = ?", ("up-test-ai-sync-scheme",))
     conn.commit()
     conn.close()
+
+
+def test_v23_ai_verify_document_and_chat(client):
+    vr = client.post(
+        "/api/ai/verify-document",
+        data={"doc_type": "aadhaar_front"},
+        files={"file": ("front.jpg", b"\xff\xd8\xff\xe0fakejpeg", "image/jpeg")},
+    )
+    assert vr.status_code == 200
+    assert "message_hi" in vr.json()
+
+    ch = client.post(
+        "/api/ai/chat",
+        json={
+            "scheme_id": "mp-ladli-behna",
+            "message": "कौन से कागज़ चाहिए?",
+            "missing_docs": ["aadhaar_front", "aadhaar_back"],
+            "lang": "hi",
+        },
+    )
+    assert ch.status_code == 200
+    assert "reply" in ch.json() and len(ch.json()["reply"]) > 5

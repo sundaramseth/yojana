@@ -1,3 +1,4 @@
+import base64
 import json
 import re
 from typing import Any, Dict, List, Optional
@@ -283,3 +284,161 @@ def check_live_scheme_updates(existing_ids: Optional[List[str]] = None) -> Dict[
             "message": f"AI scheme sync error: {str(exc)}",
             "suggestions": [],
         }
+
+
+DOC_DISPLAY_NAMES = {
+    "aadhaar_front": "Aadhaar Card FRONT side (must clearly show photo, name, DOB, and 12-digit Aadhaar number)",
+    "aadhaar_back": "Aadhaar Card BACK side (must clearly show full address and QR code)",
+    "aadhaar_card": "Indian Aadhaar Card",
+    "passport_photo": "Passport-size face photograph of a single person",
+    "previous_marksheet": "School/College Marksheet or academic grade sheet",
+    "income_certificate": "Official Income Certificate (आय प्रमाण पत्र)",
+    "caste_certificate": "Official Caste Certificate (जाति प्रमाण पत्र)",
+    "domicile_certificate": "Official Domicile/Residence Certificate (निवास प्रमाण पत्र)",
+    "bank_passbook": "Bank Passbook front page showing account holder name, account number, and IFSC code",
+    "samagra_id": "MP Samagra ID card or printout",
+}
+
+
+def verify_document_with_ai(
+    doc_type: str,
+    content: bytes,
+    content_type: str,
+) -> Dict[str, Any]:
+    """Verify uploaded document image using Gemini Vision when GEMINI_API_KEY is configured."""
+    if not content_type.startswith("image/"):
+        return {
+            "checked": False,
+            "valid": True,
+            "detected_type": "pdf_or_file",
+            "message_hi": "PDF फाइल प्राप्त हुई। इमेज न होने के कारण ऑटो-विज़न जाँच स्किप की गई।",
+            "powered_by": "basic_file_check",
+        }
+    if not config.GEMINI_API_KEY:
+        return {
+            "checked": False,
+            "valid": True,
+            "detected_type": "unverified",
+            "message_hi": "फाइल सेव हो गई। AI विज़न जाँच के लिए Render में GEMINI_API_KEY सेट होना ज़रूरी है।",
+            "powered_by": "basic_file_check",
+        }
+
+    expected = DOC_DISPLAY_NAMES.get(doc_type, doc_type.replace("_", " "))
+    b64 = base64.b64encode(content).decode("ascii")
+    prompt = (
+        f"You are a strict document checker for an Indian government-scheme helper app. "
+        f"The user tried to upload: '{expected}'. "
+        "Inspect the image carefully and respond ONLY with a JSON object:\n"
+        '{"valid": true/false, "detected_type": "short name", "message_hi": "1 short Hindi sentence saying if it matches and is readable or what is wrong"}\n'
+        "Mark valid=false if it is clearly a different document, blank, extremely blurry, or wrong side of Aadhaar."
+    )
+    url = (
+        "https://generativelanguage.googleapis.com/v1beta/models/"
+        f"gemini-2.0-flash:generateContent?key={config.GEMINI_API_KEY}"
+    )
+    payload = {
+        "contents": [
+            {
+                "parts": [
+                    {"text": prompt},
+                    {"inline_data": {"mime_type": content_type, "data": b64}},
+                ]
+            }
+        ],
+        "generationConfig": {"temperature": 0.1},
+    }
+    try:
+        with httpx.Client(timeout=15.0) as client:
+            r = client.post(url, json=payload)
+            if r.status_code != 200:
+                return {
+                    "checked": False,
+                    "valid": True,
+                    "detected_type": "api_error",
+                    "message_hi": f"AI जाँच अभी उपलब्ध नहीं है (status {r.status_code})। फाइल अपलोड हो गई है।",
+                    "powered_by": "gemini_unavailable",
+                }
+            parts = r.json().get("candidates", [{}])[0].get("content", {}).get("parts", [])
+            raw_text = "\n".join(p.get("text", "") for p in parts if p.get("text")).strip()
+            fence = re.search(r"```(?:json)?\s*([\s\S]*?)```", raw_text)
+            if fence:
+                raw_text = fence.group(1).strip()
+            start, end = raw_text.find("{"), raw_text.rfind("}")
+            if start != -1 and end > start:
+                parsed = json.loads(raw_text[start : end + 1])
+                return {
+                    "checked": True,
+                    "valid": bool(parsed.get("valid", False)),
+                    "detected_type": str(parsed.get("detected_type") or "unknown")[:60],
+                    "message_hi": str(parsed.get("message_hi") or "डॉक्यूमेंट जाँचा गया।")[:220],
+                    "powered_by": "gemini_vision",
+                }
+    except Exception as exc:
+        return {
+            "checked": False,
+            "valid": True,
+            "detected_type": "error",
+            "message_hi": f"AI जाँच में तकनीकी समस्या आई। फाइल सेव हो गई है। ({str(exc)[:40]})",
+            "powered_by": "gemini_error",
+        }
+    return {
+        "checked": False,
+        "valid": True,
+        "detected_type": "unparsed",
+        "message_hi": "फाइल सेव हो गई, कृपया फोटो साफ और सही होने की पुष्टि करें।",
+        "powered_by": "basic_file_check",
+    }
+
+
+def chat_with_scheme_ai(
+    scheme: Dict[str, Any],
+    message: str,
+    missing_docs: Optional[List[str]] = None,
+    profile: Optional[Dict[str, Any]] = None,
+    lang: str = "hi",
+) -> Dict[str, Any]:
+    """Scheme-aware AI chat assistant helping citizens prepare docs and complete official forms."""
+    missing = missing_docs or []
+    if not config.GEMINI_API_KEY:
+        reply = (
+            f"{scheme['name_hi']} के लिए आधिकारिक पोर्टल {scheme['official_url']} है। "
+            + (
+                f"आपके ये डॉक्यूमेंट अभी बाकी हैं: {', '.join(missing)}।"
+                if missing
+                else "आपके जरूरी डॉक्यूमेंट तैयार हैं — अब ऊपर Copy बटन से जानकारी पोर्टल पर पेस्ट करें।"
+            )
+        )
+        return {"reply": reply, "powered_by": "guided_fallback"}
+
+    prof_txt = json.dumps(profile or {}, ensure_ascii=False)
+    prompt = (
+        "You are Yojana Sahayak AI, a warm, concise Hindi/Hinglish helper for Indian citizens.\n"
+        f"Scheme: {scheme['name_en']} ({scheme['name_hi']})\n"
+        f"Benefit: {scheme['benefit_hi']}\n"
+        f"Official URL: {scheme['official_url']}\n"
+        f"Eligibility: {scheme['eligibility_text_hi']}\n"
+        f"Required Docs: {', '.join(scheme.get('required_documents') or [])}\n"
+        f"Missing Docs for this user: {', '.join(missing) if missing else 'None'}\n"
+        f"User Profile: {prof_txt}\n"
+        f"Rules: Answer in 2-4 simple sentences in {'Hindi/Hinglish' if lang == 'hi' else 'English'}. "
+        "Never claim you can bypass CAPTCHA, Aadhaar OTP, or auto-submit inside a .gov.in portal.\n"
+        f"User question: {message}"
+    )
+    url = (
+        "https://generativelanguage.googleapis.com/v1beta/models/"
+        f"gemini-2.0-flash:generateContent?key={config.GEMINI_API_KEY}"
+    )
+    try:
+        with httpx.Client(timeout=12.0) as client:
+            r = client.post(url, json={"contents": [{"parts": [{"text": prompt}]}]})
+            if r.status_code == 200:
+                parts = r.json().get("candidates", [{}])[0].get("content", {}).get("parts", [])
+                text = "\n".join(p.get("text", "") for p in parts if p.get("text")).strip()
+                if text:
+                    return {"reply": text, "powered_by": "gemini"}
+    except Exception:
+        pass
+    return {
+        "reply": f"{scheme['name_hi']} का आधिकारिक पोर्टल: {scheme['official_url']}। बाकी डॉक्यूमेंट: {', '.join(missing) if missing else 'कोई नहीं'}।",
+        "powered_by": "guided_fallback",
+    }

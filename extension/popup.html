@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="hi">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Yojana Sahayak Auto-Fill</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <div class="header">
+      <h1>योजना सहायक AI</h1>
+      <p>1-क्लिक फॉर्म ऑटो-फिल (.gov.in / .nic.in)</p>
+    </div>
+
+    <div class="container">
+      <div class="notice">
+        <strong>सुरक्षा नियम:</strong> यह एक्सटेंशन सिर्फ आपकी परमिशन पर फॉर्म भरता है।
+        <strong>CAPTCHA, Aadhaar OTP और final Submit</strong> हमेशा आपको खुद करना होगा।
+      </div>
+
+      <!-- Login View -->
+      <div id="login-view" class="card" style="margin-top: 10px;">
+        <label for="phone">मोबाइल नंबर (10 अंक)</label>
+        <input id="phone" type="tel" maxlength="10" placeholder="9876543210" />
+
+        <label for="pin">4-अंक का PIN</label>
+        <input id="pin" type="password" maxlength="16" placeholder="••••" />
+
+        <button id="login-btn" class="btn-secondary">लॉगिन करें और प्रोफाइल लोड करें</button>
+        <div id="login-status" class="status"></div>
+      </div>
+
+      <!-- Profile / Auto-Fill View -->
+      <div id="ready-view" class="card hidden" style="margin-top: 10px;">
+        <div id="profile-summary"></div>
+        <button id="autofill-btn" class="btn-primary" style="margin-top: 10px;">
+          ✨ इस टैब में फॉर्म ऑटो-फिल करें
+        </button>
+        <button id="logout-btn" class="btn-outline">लॉगआउट</button>
+        <div id="fill-status" class="status"></div>
+      </div>
+    </div>
+
+    <script src="popup.js"></script>
+  </body>
+</html>

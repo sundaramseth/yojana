@@ -1,0 +1,17 @@
+{
+  "manifest_version": 3,
+  "name": "Yojana Sahayak — AI Form Auto-Fill",
+  "version": "1.0.0",
+  "description": "User-consented AI form assistant that fills your saved profile into official .gov.in / .nic.in scheme forms. You always review and enter CAPTCHA/OTP yourself.",
+  "permissions": ["activeTab", "storage", "scripting"],
+  "host_permissions": [
+    "https://*.gov.in/*",
+    "https://*.nic.in/*",
+    "https://yojana-bgy4.onrender.com/*",
+    "https://yojana-swart.vercel.app/*"
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Yojana Sahayak Auto-Fill"
+  }
+}

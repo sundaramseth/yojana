@@ -20,7 +20,9 @@ import { api } from '../api';
 import AiAssistantPanel from './AiAssistantPanel';
 
 const DOC_META = {
-  aadhaar_card: { hi: 'आधार कार्ड (आगे + पीछे)', en: 'Aadhaar Card (Front/Back)', dim: '≤ 1600px • JPG/PNG/PDF' },
+  aadhaar_front: { hi: 'आधार कार्ड (आगे का हिस्सा / Front)', en: 'Aadhaar Card (Front Side)', dim: '≤ 1600px • JPG/PNG/WEBP/PDF' },
+  aadhaar_back: { hi: 'आधार कार्ड (पीछे का हिस्सा / Back)', en: 'Aadhaar Card (Back Side)', dim: '≤ 1600px • JPG/PNG/WEBP/PDF' },
+  aadhaar_card: { hi: 'आधार कार्ड', en: 'Aadhaar Card', dim: '≤ 1600px • JPG/PNG/PDF' },
   passport_photo: { hi: 'पासपोर्ट साइज़ फोटो', en: 'Passport Size Photo', dim: 'Auto 400×500px • JPG/PNG' },
   previous_marksheet: { hi: 'पिछली मार्कशीट', en: 'Previous Marksheet', dim: '≤ 1600px • JPG/PNG/PDF' },
   income_certificate: { hi: 'आय प्रमाण पत्र', en: 'Income Certificate', dim: '≤ 1600px • JPG/PNG/PDF' },
@@ -85,9 +87,12 @@ export default function ApplyWizardModal({
   const [showAi, setShowAi] = useState(false);
   const [razorpayBusy, setRazorpayBusy] = useState(false);
 
-  const requiredDocs = scheme.required_documents?.length
+  const rawReqDocs = scheme.required_documents?.length
     ? scheme.required_documents
     : ['aadhaar_card'];
+  const requiredDocs = rawReqDocs.flatMap((d) =>
+    d === 'aadhaar_card' ? ['aadhaar_front', 'aadhaar_back'] : [d]
+  );
 
   useEffect(() => {
     api.getPaymentConfig().then(setPayConfig).catch(() => {});
@@ -137,9 +142,30 @@ export default function ApplyWizardModal({
         filename: finalFile.name,
         previewUrl,
         sizeKb: Math.max(1, Math.round(finalFile.size / 1024)),
+        aiChecking: isImage,
+        aiCheck: null,
       },
     }));
     e.target.value = '';
+
+    if (isImage) {
+      api
+        .aiVerifyDocument(docType, finalFile)
+        .then((res) => {
+          setSlotDocs((prev) =>
+            prev[docType]
+              ? { ...prev, [docType]: { ...prev[docType], aiChecking: false, aiCheck: res } }
+              : prev
+          );
+        })
+        .catch(() => {
+          setSlotDocs((prev) =>
+            prev[docType]
+              ? { ...prev, [docType]: { ...prev[docType], aiChecking: false, aiCheck: null } }
+              : prev
+          );
+        });
+    }
   };
 
   const handleSelectFromVault = (docType, vdoc) => {
@@ -569,6 +595,28 @@ export default function ApplyWizardModal({
                               {attached.sizeKb} KB
                               {attached.fromVaultId ? ' • Vault' : ''}
                             </div>
+                            {attached.aiChecking && (
+                              <div className="text-[11px] font-semibold text-[#1D4ED8] mt-0.5">
+                                {lang === 'hi' ? 'AI डॉक्यूमेंट जाँच रहा है...' : 'AI verifying document...'}
+                              </div>
+                            )}
+                            {attached.aiCheck && (
+                              <div
+                                className={`text-[11px] font-semibold mt-0.5 ${
+                                  attached.aiCheck.checked
+                                    ? attached.aiCheck.valid
+                                      ? 'text-[#15803D]'
+                                      : 'text-rose-700'
+                                    : 'text-amber-800'
+                                }`}
+                              >
+                                {attached.aiCheck.checked
+                                  ? attached.aiCheck.valid
+                                    ? `✅ AI सत्यापित: ${attached.aiCheck.message_hi}`
+                                    : `⚠️ ${attached.aiCheck.message_hi}`
+                                  : `ℹ️ ${attached.aiCheck.message_hi}`}
+                              </div>
+                            )}
                           </div>
                           <button
                             type="button"

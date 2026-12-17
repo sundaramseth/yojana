@@ -627,6 +627,16 @@ export default function UserProfile({
                   </div>
 
                   <div className="flex flex-wrap gap-2 pt-2 border-t border-[#E2E8F0]">
+                    {ord.mode === 'AGENT_PAID' && ord.payment_status === 'PENDING' && (
+                      <button
+                        type="button"
+                        onClick={() => onGoToTrack(ord)}
+                        className="inline-flex items-center gap-1.5 bg-[#15803D] hover:bg-green-800 text-white font-bold px-3.5 min-h-[40px] rounded-xl text-xs"
+                      >
+                        <IndianRupee className="w-3.5 h-3.5" />
+                        {lang === 'hi' ? `₹${ord.fee_inr} पेमेंट पूरा करें` : `Complete ₹${ord.fee_inr} Payment`}
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => onOpenAiAssistant(ord.scheme_id, ord.tracking_code)}
