@@ -263,6 +263,25 @@ def init_db() -> None:
             _execute(
                 conn,
                 """
+                DO $$
+                BEGIN
+                    IF EXISTS (
+                        SELECT 1 FROM pg_constraint
+                        WHERE conname = 'orders_payment_status_check'
+                          AND conrelid = 'public.orders'::regclass
+                          AND pg_get_constraintdef(oid) NOT LIKE '%VERIFICATION_PENDING%'
+                    ) THEN
+                        ALTER TABLE public.orders DROP CONSTRAINT orders_payment_status_check;
+                        ALTER TABLE public.orders
+                            ADD CONSTRAINT orders_payment_status_check
+                            CHECK (payment_status IN ('NOT_REQUIRED', 'PENDING', 'VERIFICATION_PENDING', 'PAID', 'FAILED', 'REFUNDED'));
+                    END IF;
+                END $$;
+                """,
+            )
+            _execute(
+                conn,
+                """
                 CREATE TABLE IF NOT EXISTS public.user_documents (
                     id uuid primary key default gen_random_uuid(),
                     user_id uuid not null references public.users(id) on delete cascade,

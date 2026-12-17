@@ -35,3 +35,11 @@ create index if not exists idx_user_documents_user on public.user_documents(user
 
 alter table public.orders
   add column if not exists user_id uuid references public.users(id);
+
+-- Fix orders_payment_status_check to allow 'VERIFICATION_PENDING' for submitted UPI UTRs
+alter table public.orders
+  drop constraint if exists orders_payment_status_check;
+
+alter table public.orders
+  add constraint orders_payment_status_check
+  check (payment_status in ('NOT_REQUIRED', 'PENDING', 'VERIFICATION_PENDING', 'PAID', 'FAILED', 'REFUNDED'));
