@@ -1,3 +1,5 @@
+import json
+import re
 from typing import Any, Dict, List, Optional
 import httpx
 from . import config
@@ -17,7 +19,11 @@ def build_form_assistant_plan(
     income = profile.get("annual_income_inr")
     occupation = profile.get("occupation") or ""
 
-    state_label = "Uttar Pradesh" if state_code == "UP" else ("Madhya Pradesh" if state_code == "MP" else state_code)
+    state_label = (
+        "Uttar Pradesh"
+        if state_code == "UP"
+        else ("Madhya Pradesh" if state_code == "MP" else state_code)
+    )
 
     prepared_fields: List[Dict[str, str]] = [
         {
@@ -88,7 +94,6 @@ def build_form_assistant_plan(
     )
 
     powered_by = "Yojana AI Guided Assistant"
-    # Optional Gemini enrichment for smarter tips if key is configured
     if config.GEMINI_API_KEY:
         try:
             prompt = (
@@ -102,8 +107,9 @@ def build_form_assistant_plan(
                 if r.status_code == 200:
                     text = r.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
                     extra_tips = [ln.strip("-*• ").strip() for ln in text.splitlines() if ln.strip()]
-                    steps.extend(extra_tips[:2])
-                    powered_by = "Gemini AI + Yojana Guided Assistant"
+                    if extra_tips:
+                        steps.extend(extra_tips[:2])
+                        powered_by = "Gemini AI + Yojana Guided Assistant"
         except Exception:
             pass
 
@@ -121,18 +127,159 @@ def build_form_assistant_plan(
     }
 
 
-def check_live_scheme_updates() -> Dict[str, Any]:
-    """Optional daily scheme discovery hook powered by Gemini API when GEMINI_API_KEY is set."""
+def _extract_json_array(raw_text: str) -> List[Dict[str, Any]]:
+    """Safely extract a JSON array from Gemini output (handles markdown fences)."""
+    cleaned = raw_text.strip()
+    fence = re.search(r"```(?:json)?\s*([\s\S]*?)```", cleaned)
+    if fence:
+        cleaned = fence.group(1).strip()
+    start = cleaned.find("[")
+    end = cleaned.rfind("]")
+    if start == -1 or end == -1 or end <= start:
+        return []
+    data = json.loads(cleaned[start : end + 1])
+    return data if isinstance(data, list) else []
+
+
+def _sanitize_scheme(item: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Validate an AI-discovered scheme before saving to the DB."""
+    if not isinstance(item, dict):
+        return None
+    raw_id = str(item.get("id") or "").strip().lower()
+    slug = re.sub(r"[^a-z0-9-]+", "-", raw_id).strip("-")
+    if not slug or len(slug) < 4:
+        return None
+
+    state_code = str(item.get("state_code") or "").upper().strip()
+    if state_code not in ("UP", "MP", "ALL"):
+        return None
+
+    official_url = str(item.get("official_url") or "").strip()
+    if not official_url.startswith("https://") or (
+        ".gov.in" not in official_url.lower() and ".nic.in" not in official_url.lower()
+    ):
+        return None
+
+    name_en = str(item.get("name_en") or "").strip()
+    name_hi = str(item.get("name_hi") or name_en).strip()
+    if not name_en or not name_hi:
+        return None
+
+    benefit_en = str(item.get("benefit_en") or "").strip()
+    benefit_hi = str(item.get("benefit_hi") or benefit_en).strip()
+    desc_en = str(item.get("description_en") or benefit_en or name_en).strip()
+    desc_hi = str(item.get("description_hi") or benefit_hi or name_hi).strip()
+    elig_en = str(item.get("eligibility_text_en") or "Check official portal for eligibility.").strip()
+    elig_hi = str(item.get("eligibility_text_hi") or "पात्रता की जानकारी आधिकारिक पोर्टल पर देखें।").strip()
+
+    category = str(item.get("category") or "welfare").strip().lower()
+    docs = item.get("required_documents")
+    if not isinstance(docs, list) or not docs:
+        docs = ["aadhaar_card", "bank_passbook"]
+    steps = item.get("self_fill_steps_hi")
+    if not isinstance(steps, list) or not steps:
+        steps = [
+            f"आधिकारिक पोर्टल ({official_url}) खोलें।",
+            "आधार और मोबाइल नंबर से रजिस्ट्रेशन करें।",
+            "जरूरी डॉक्यूमेंट अपलोड कर आवेदन सबमिट करें।",
+        ]
+
+    return {
+        "id": slug[:64],
+        "state_code": state_code,
+        "category": category[:32],
+        "name_en": name_en[:160],
+        "name_hi": name_hi[:160],
+        "benefit_en": benefit_en[:240] or name_en[:240],
+        "benefit_hi": benefit_hi[:240] or name_hi[:240],
+        "description_en": desc_en[:600],
+        "description_hi": desc_hi[:600],
+        "official_url": official_url,
+        "eligibility_rules": item.get("eligibility_rules") if isinstance(item.get("eligibility_rules"), dict) else {},
+        "eligibility_text_hi": elig_hi[:400],
+        "eligibility_text_en": elig_en[:400],
+        "required_documents": [str(d).strip().lower().replace(" ", "_") for d in docs[:8]],
+        "self_fill_steps_hi": [str(s).strip() for s in steps[:6]],
+        "agent_fee_inr": int(item.get("agent_fee_inr") or config.AGENT_ASSIST_FEE_INR),
+    }
+
+
+def check_live_scheme_updates(existing_ids: Optional[List[str]] = None) -> Dict[str, Any]:
+    """Fetch newly announced UP/MP/Central government schemes via Gemini + Google Search grounding."""
     if not config.GEMINI_API_KEY:
         return {
             "ok": False,
             "configured": False,
+            "fetched_count": 0,
+            "saved_count": 0,
             "message": "GEMINI_API_KEY is not set in environment variables. Add it in Render to enable daily AI scheme discovery.",
             "suggestions": [],
         }
-    return {
-        "ok": True,
-        "configured": True,
-        "message": "GEMINI_API_KEY detected and scheme sync pipeline is ready.",
-        "suggestions": [],
+
+    existing_preview = ", ".join((existing_ids or [])[:40])
+    prompt = (
+        "Search official Indian government portals (.gov.in and .nic.in) for active or newly launched "
+        "welfare schemes in Uttar Pradesh (UP), Madhya Pradesh (MP), or Central India (ALL) that are NOT in this list: "
+        f"[{existing_preview}].\n"
+        "Return ONLY a valid JSON array of up to 5 verified schemes. Each object must have:\n"
+        "id (lowercase kebab-case slug), state_code ('UP' | 'MP' | 'ALL'), "
+        "category ('women'|'pension'|'student'|'farmer'|'ration'|'employment'|'health'|'housing'|'welfare'), "
+        "name_en, name_hi, benefit_en, benefit_hi, description_en, description_hi, "
+        "official_url (MUST be a real https:// .gov.in or .nic.in URL), "
+        "eligibility_text_hi, eligibility_text_en, "
+        "required_documents (array of snake_case strings like ['aadhaar_card','bank_passbook']), "
+        "self_fill_steps_hi (array of 3 short Hindi strings)."
+    )
+
+    url = (
+        "https://generativelanguage.googleapis.com/v1beta/models/"
+        f"gemini-2.0-flash:generateContent?key={config.GEMINI_API_KEY}"
+    )
+    payload = {
+        "contents": [{"parts": [{"text": prompt}]}],
+        "tools": [{"google_search": {}}],
+        "generationConfig": {"temperature": 0.2},
     }
+
+    try:
+        with httpx.Client(timeout=25.0) as client:
+            r = client.post(url, json=payload)
+            if r.status_code != 200:
+                return {
+                    "ok": False,
+                    "configured": True,
+                    "fetched_count": 0,
+                    "saved_count": 0,
+                    "message": f"Gemini API returned status {r.status_code}. Please check API key / quota.",
+                    "suggestions": [],
+                }
+            data = r.json()
+            parts = data.get("candidates", [{}])[0].get("content", {}).get("parts", [])
+            raw_text = "\n".join(p.get("text", "") for p in parts if p.get("text"))
+            raw_items = _extract_json_array(raw_text)
+            valid: List[Dict[str, Any]] = []
+            for item in raw_items:
+                cleaned = _sanitize_scheme(item)
+                if cleaned:
+                    valid.append(cleaned)
+            return {
+                "ok": True,
+                "configured": True,
+                "fetched_count": len(valid),
+                "saved_count": 0,
+                "message": (
+                    f"Found {len(valid)} verified .gov.in/.nic.in schemes via Gemini AI."
+                    if valid
+                    else "Gemini completed search but returned no new valid .gov.in/.nic.in schemes."
+                ),
+                "suggestions": valid,
+            }
+    except Exception as exc:
+        return {
+            "ok": False,
+            "configured": True,
+            "fetched_count": 0,
+            "saved_count": 0,
+            "message": f"AI scheme sync error: {str(exc)}",
+            "suggestions": [],
+        }

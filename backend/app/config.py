@@ -26,7 +26,11 @@ GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 
 MERCHANT_UPI_ID = os.getenv("MERCHANT_UPI_ID", "your-upi-id@okicici")
 MERCHANT_NAME = os.getenv("MERCHANT_NAME", "Yojana Sahayak")
+MERCHANT_QR_URL = os.getenv("MERCHANT_QR_URL", "").strip()
 AGENT_ASSIST_FEE_INR = int(os.getenv("AGENT_ASSIST_FEE_INR", "50"))
+
+RAZORPAY_KEY_ID = os.getenv("RAZORPAY_KEY_ID", "").strip()
+RAZORPAY_KEY_SECRET = os.getenv("RAZORPAY_KEY_SECRET", "").strip()
 
 DISCLAIMER_HI = (
     "अस्वीकरण: यह कोई सरकारी ऐप या वेबसाइट नहीं है। यह एक प्राइवेट सुविधा (facilitation) "

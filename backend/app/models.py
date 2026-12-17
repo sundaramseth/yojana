@@ -31,7 +31,7 @@ class EligibilityRequest(BaseModel):
     category: Optional[str] = None
 
 
-# ================= USER PROFILE MODELS =================
+# ================= USER PROFILE & VAULT MODELS =================
 class UserRegisterRequest(BaseModel):
     phone: str = Field(..., min_length=10, max_length=15)
     name: str = Field(..., min_length=2, max_length=100)
@@ -94,6 +94,45 @@ class UserAuthResponse(BaseModel):
 class UserMeResponse(BaseModel):
     user: UserOut
     stats: UserStatsOut
+
+
+class VaultDocOut(BaseModel):
+    id: str
+    doc_type: str
+    filename: str
+    content_type: str
+    file_size_kb: int
+    signed_url: str
+    created_at: str
+
+
+class AttachVaultDocRequest(BaseModel):
+    vault_doc_id: str
+
+
+# ================= PAYMENT MODELS =================
+class PaymentConfigOut(BaseModel):
+    razorpay_enabled: bool
+    razorpay_key_id: Optional[str] = None
+    upi_id: str
+    merchant_name: str
+    merchant_qr_url: Optional[str] = None
+    fee_inr: int
+
+
+class RazorpayOrderOut(BaseModel):
+    order_id: str
+    amount_paise: int
+    currency: str = "INR"
+    key_id: str
+    tracking_code: str
+
+
+class RazorpayVerifyRequest(BaseModel):
+    tracking_code: str
+    razorpay_order_id: str
+    razorpay_payment_id: str
+    razorpay_signature: str
 
 
 # ================= AI ASSISTANT MODELS =================
@@ -159,7 +198,7 @@ class CitizenOrderSummary(BaseModel):
 
 
 class PaymentConfirmRequest(BaseModel):
-    upi_utr: str = Field(..., min_length=6, max_length=40)
+    upi_utr: str = Field(..., min_length=12, max_length=12, description="Exact 12-digit numeric UPI UTR/RRN")
 
 
 class OrderStatusUpdate(BaseModel):
@@ -258,3 +297,4 @@ class OrderOut(BaseModel):
     logs: List[OrderLogOut] = []
     documents: List[DocumentOut] = []
     receipt: Optional[DocumentOut] = None
+    duplicate_reused: bool = False

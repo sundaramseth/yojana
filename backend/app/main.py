@@ -1,7 +1,10 @@
+import hashlib
+import hmac
 import os
 from contextlib import asynccontextmanager
 from typing import Dict, List, Optional
 
+import httpx
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
@@ -15,6 +18,7 @@ from .models import (
     AgentOut,
     AiPrepareFormRequest,
     AiPrepareFormResponse,
+    AttachVaultDocRequest,
     CitizenLookupRequest,
     CitizenOrderSummary,
     EligibilityRequest,
@@ -22,13 +26,17 @@ from .models import (
     OrderOut,
     OrderStatusUpdate,
     OtpRequestResponse,
+    PaymentConfigOut,
     PaymentConfirmRequest,
+    RazorpayOrderOut,
+    RazorpayVerifyRequest,
     SchemeOut,
     UserAuthResponse,
     UserLoginRequest,
     UserMeResponse,
     UserRegisterRequest,
     UserUpdateRequest,
+    VaultDocOut,
     VerifyPaymentRequest,
 )
 from .security import (
@@ -42,9 +50,38 @@ from .security import (
 )
 
 ALLOWED_EXTENSIONS = {".jpg", ".jpeg", ".png", ".pdf", ".webp"}
+MIME_TO_EXT = {
+    "image/jpeg": ".jpg",
+    "image/jpg": ".jpg",
+    "image/png": ".png",
+    "image/webp": ".webp",
+    "application/pdf": ".pdf",
+}
 MAX_FILE_SIZE_BYTES = 5 * 1024 * 1024  # 5 MB
 
 bearer_scheme = HTTPBearer(auto_error=False)
+
+
+def _resolve_upload_file(file: UploadFile) -> tuple[str, str]:
+    """Validate JPG/PNG/WEBP/PDF using filename extension OR MIME type (handles compressed blobs)."""
+    orig_name = os.path.basename(file.filename or "")
+    ext = os.path.splitext(orig_name)[1].lower()
+    ctype = (file.content_type or "").lower().split(";")[0].strip()
+
+    if ext not in ALLOWED_EXTENSIONS:
+        inferred = MIME_TO_EXT.get(ctype)
+        if not inferred:
+            raise HTTPException(
+                status_code=400,
+                detail="केवल JPG, PNG, WEBP या PDF फाइल ही अपलोड करें।",
+            )
+        ext = inferred
+        base = os.path.splitext(orig_name)[0] or "document"
+        orig_name = f"{base}{ext}"
+
+    if not ctype or ctype == "application/octet-stream":
+        ctype = next((m for m, e in MIME_TO_EXT.items() if e == ext), "application/octet-stream")
+    return orig_name, ctype
 
 
 def get_current_user(
@@ -84,8 +121,8 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title=config.APP_NAME,
-    version="2.0.0",
-    description="End-User Production API for Yojana Sahayak (User Profiles + AI Guided Form Assistant)",
+    version="2.2.0",
+    description="End-User Production API for Yojana Sahayak (Document Vault, Dedup, Payment Verification, AI Assistant)",
     lifespan=lifespan,
 )
 
@@ -102,7 +139,7 @@ app.add_middleware(
 def root():
     return {
         "app": config.APP_NAME,
-        "version": "2.0.0",
+        "version": "2.2.0",
         "status": "running",
         "agent_fee_inr": config.AGENT_ASSIST_FEE_INR,
         "disclaimer_hi": config.DISCLAIMER_HI,
@@ -117,10 +154,71 @@ def health():
         "db_mode": "postgresql" if db.is_postgres() else "sqlite",
         "storage_mode": "supabase" if storage._use_supabase_storage() else "local_signed",
         "ai_gemini_configured": bool(config.GEMINI_API_KEY),
+        "razorpay_configured": bool(config.RAZORPAY_KEY_ID and config.RAZORPAY_KEY_SECRET),
     }
 
 
-# ================= USER PROFILES (ZERO-SMS PHONE + PIN) =================
+# ================= PAYMENTS CONFIG & RAZORPAY AUTO-VERIFY =================
+@app.get("/api/payments/config", response_model=PaymentConfigOut)
+def get_payment_config():
+    return {
+        "razorpay_enabled": bool(config.RAZORPAY_KEY_ID and config.RAZORPAY_KEY_SECRET),
+        "razorpay_key_id": config.RAZORPAY_KEY_ID or None,
+        "upi_id": config.MERCHANT_UPI_ID,
+        "merchant_name": config.MERCHANT_NAME,
+        "merchant_qr_url": config.MERCHANT_QR_URL or None,
+        "fee_inr": config.AGENT_ASSIST_FEE_INR,
+    }
+
+
+@app.post("/api/payments/razorpay/create-order", response_model=RazorpayOrderOut)
+def razorpay_create_order(tracking_code: str = Query(...)):
+    if not (config.RAZORPAY_KEY_ID and config.RAZORPAY_KEY_SECRET):
+        raise HTTPException(
+            status_code=503,
+            detail="Razorpay ऑटो-पेमेंट अभी कॉन्फ़िगर नहीं है। Render में RAZORPAY_KEY_ID और RAZORPAY_KEY_SECRET जोड़ें।",
+        )
+    order = db.get_order_by_tracking(tracking_code)
+    if not order:
+        raise HTTPException(status_code=404, detail="आवेदन नहीं मिला।")
+    amount_paise = int(order["fee_inr"]) * 100
+    resp = httpx.post(
+        "https://api.razorpay.com/v1/orders",
+        auth=(config.RAZORPAY_KEY_ID, config.RAZORPAY_KEY_SECRET),
+        json={
+            "amount": amount_paise,
+            "currency": "INR",
+            "receipt": order["tracking_code"],
+        },
+        timeout=15,
+    )
+    if resp.status_code not in (200, 201):
+        raise HTTPException(status_code=502, detail="Razorpay ऑर्डर बनाने में समस्या आई।")
+    data = resp.json()
+    return {
+        "order_id": data["id"],
+        "amount_paise": amount_paise,
+        "currency": "INR",
+        "key_id": config.RAZORPAY_KEY_ID,
+        "tracking_code": order["tracking_code"],
+    }
+
+
+@app.post("/api/payments/razorpay/verify", response_model=OrderOut)
+def razorpay_verify_payment(payload: RazorpayVerifyRequest):
+    if not config.RAZORPAY_KEY_SECRET:
+        raise HTTPException(status_code=503, detail="Razorpay कॉन्फ़िगर नहीं है।")
+    body = f"{payload.razorpay_order_id}|{payload.razorpay_payment_id}".encode("utf-8")
+    expected = hmac.new(config.RAZORPAY_KEY_SECRET.encode("utf-8"), body, hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(expected, payload.razorpay_signature):
+        raise HTTPException(status_code=400, detail="पेमेंट सिग्नेचर अमान्य है — पेमेंट रिजेक्ट किया गया।")
+    updated = db.mark_payment_verified_gateway(payload.tracking_code, payload.razorpay_payment_id)
+    if not updated:
+        raise HTTPException(status_code=404, detail="आवेदन नहीं मिला।")
+    return updated
+
+
+# ================= USER PROFILES & DOCUMENT VAULT =================
 @app.post(
     "/api/users/register",
     response_model=UserAuthResponse,
@@ -179,6 +277,38 @@ def user_my_orders(current: Dict = Depends(get_current_user)):
     return orders
 
 
+@app.get("/api/users/me/vault", response_model=List[VaultDocOut])
+def user_list_vault(current: Dict = Depends(get_current_user)):
+    return db.list_vault_documents(current["user_id"])
+
+
+@app.post("/api/users/me/vault", response_model=VaultDocOut, status_code=201)
+async def user_upload_vault_doc(
+    doc_type: str = Form(...),
+    file: UploadFile = File(...),
+    current: Dict = Depends(get_current_user),
+):
+    safe_name, ctype = _resolve_upload_file(file)
+    content = await file.read()
+    if len(content) > MAX_FILE_SIZE_BYTES:
+        raise HTTPException(status_code=400, detail="फाइल का आकार 5 MB से कम होना चाहिए।")
+    return db.add_vault_document(
+        user_id=current["user_id"],
+        doc_type=doc_type,
+        filename=safe_name,
+        content=content,
+        content_type=ctype,
+    )
+
+
+@app.delete("/api/users/me/vault/{doc_id}")
+def user_delete_vault_doc(doc_id: str, current: Dict = Depends(get_current_user)):
+    ok = db.delete_vault_document(current["user_id"], doc_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="वॉल्ट डॉक्यूमेंट नहीं मिला।")
+    return {"ok": True}
+
+
 # ================= AI ASSISTANT =================
 @app.post("/api/ai/prepare-form", response_model=AiPrepareFormResponse)
 def ai_prepare_form(payload: AiPrepareFormRequest):
@@ -197,8 +327,16 @@ def ai_prepare_form(payload: AiPrepareFormRequest):
 
 
 @app.post("/api/ai/sync-schemes")
-def ai_sync_schemes(admin: Dict = Depends(require_admin_or_cron_key)):
-    return ai_assistant.check_live_scheme_updates()
+def ai_sync_schemes(
+    save: bool = Query(default=True),
+    admin: Dict = Depends(require_admin_or_cron_key),
+):
+    existing_ids = [s["id"] for s in db.list_schemes()]
+    result = ai_assistant.check_live_scheme_updates(existing_ids=existing_ids)
+    if save and result.get("ok") and result.get("suggestions"):
+        saved_count = db.upsert_schemes(result["suggestions"])
+        result["saved_count"] = saved_count
+    return result
 
 
 # ================= SCHEMES & ELIGIBILITY =================
@@ -284,19 +422,14 @@ def track_application(tracking_code: str):
 @app.post(
     "/api/applications/{tracking_code}/documents",
     response_model=OrderOut,
-    dependencies=[Depends(rate_limit(20, 60))],
+    dependencies=[Depends(rate_limit(30, 60))],
 )
 async def upload_citizen_document(
     tracking_code: str,
     doc_type: str = Form(...),
     file: UploadFile = File(...),
 ):
-    ext = os.path.splitext(file.filename or "")[1].lower()
-    if ext not in ALLOWED_EXTENSIONS:
-        raise HTTPException(
-            status_code=400,
-            detail="केवल JPG, PNG, WEBP या PDF फाइल ही अपलोड करें।",
-        )
+    safe_name, ctype = _resolve_upload_file(file)
     content = await file.read()
     if len(content) > MAX_FILE_SIZE_BYTES:
         raise HTTPException(status_code=400, detail="फाइल का आकार 5 MB से कम होना चाहिए।")
@@ -304,11 +437,26 @@ async def upload_citizen_document(
     updated = db.add_document(
         tracking_code=tracking_code,
         doc_type=doc_type,
-        filename=file.filename or "document.pdf",
+        filename=safe_name,
         content=content,
-        content_type=file.content_type or "application/octet-stream",
+        content_type=ctype,
         is_receipt=False,
     )
+    if not updated:
+        raise HTTPException(status_code=404, detail="यह ट्रैकिंग कोड नहीं मिला।")
+    return updated
+
+
+@app.post("/api/applications/{tracking_code}/attach-vault-doc", response_model=OrderOut)
+def attach_vault_doc(
+    tracking_code: str,
+    payload: AttachVaultDocRequest,
+    current: Dict = Depends(get_current_user),
+):
+    try:
+        updated = db.attach_vault_doc_to_order(current["user_id"], tracking_code, payload.vault_doc_id)
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
     if not updated:
         raise HTTPException(status_code=404, detail="यह ट्रैकिंग कोड नहीं मिला।")
     return updated
@@ -324,7 +472,10 @@ def delete_citizen_documents(tracking_code: str):
 
 @app.post("/api/applications/{tracking_code}/confirm-payment", response_model=OrderOut)
 def confirm_upi_payment(tracking_code: str, payload: PaymentConfirmRequest):
-    updated = db.confirm_payment(tracking_code, payload.upi_utr)
+    try:
+        updated = db.confirm_payment(tracking_code, payload.upi_utr)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     if not updated:
         raise HTTPException(status_code=404, detail="यह ट्रैकिंग कोड नहीं मिला।")
     return updated
@@ -437,9 +588,7 @@ async def agent_upload_receipt(
     file: UploadFile = File(...),
     agent: Dict = Depends(get_current_agent),
 ):
-    ext = os.path.splitext(file.filename or "")[1].lower()
-    if ext not in ALLOWED_EXTENSIONS:
-        raise HTTPException(status_code=400, detail="रसीद केवल PDF या JPG/PNG में अपलोड करें।")
+    safe_name, ctype = _resolve_upload_file(file)
     content = await file.read()
     if len(content) > MAX_FILE_SIZE_BYTES:
         raise HTTPException(status_code=400, detail="रसीद 5 MB से कम होनी चाहिए।")
@@ -447,9 +596,9 @@ async def agent_upload_receipt(
     updated = db.add_document(
         tracking_code=tracking_code,
         doc_type="सरकारी रसीद (Receipt)",
-        filename=file.filename or "receipt.pdf",
+        filename=safe_name,
         content=content,
-        content_type=file.content_type or "application/pdf",
+        content_type=ctype,
         is_receipt=True,
     )
     if not updated:

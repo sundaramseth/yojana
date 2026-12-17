@@ -1,11 +1,13 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import imageCompression from 'browser-image-compression';
 import { QRCodeSVG } from 'qrcode.react';
 import {
+  AlertTriangle,
   Bot,
   CheckCircle2,
   ExternalLink,
   FileText,
+  FolderLock,
   IndianRupee,
   Mic,
   MicOff,
@@ -17,8 +19,41 @@ import {
 import { api } from '../api';
 import AiAssistantPanel from './AiAssistantPanel';
 
+const DOC_META = {
+  aadhaar_card: { hi: 'आधार कार्ड (आगे + पीछे)', en: 'Aadhaar Card (Front/Back)', dim: '≤ 1600px • JPG/PNG/PDF' },
+  passport_photo: { hi: 'पासपोर्ट साइज़ फोटो', en: 'Passport Size Photo', dim: 'Auto 400×500px • JPG/PNG' },
+  previous_marksheet: { hi: 'पिछली मार्कशीट', en: 'Previous Marksheet', dim: '≤ 1600px • JPG/PNG/PDF' },
+  income_certificate: { hi: 'आय प्रमाण पत्र', en: 'Income Certificate', dim: '≤ 1600px • JPG/PNG/PDF' },
+  caste_certificate: { hi: 'जाति प्रमाण पत्र', en: 'Caste Certificate', dim: '≤ 1600px • JPG/PNG/PDF' },
+  domicile_certificate: { hi: 'निवास प्रमाण पत्र', en: 'Domicile Certificate', dim: '≤ 1600px • JPG/PNG/PDF' },
+  bank_passbook: { hi: 'बैंक पासबुक', en: 'Bank Passbook', dim: '≤ 1600px • JPG/PNG/PDF' },
+  samagra_id: { hi: 'समग्र आईडी', en: 'Samagra ID', dim: '≤ 1600px • JPG/PNG/PDF' },
+};
+
+function getDocLabel(docKey, lang) {
+  const meta = DOC_META[docKey];
+  if (meta) return { title: lang === 'hi' ? meta.hi : meta.en, dim: meta.dim };
+  return { title: docKey.replace(/_/g, ' '), dim: 'JPG/PNG/WEBP/PDF' };
+}
+
+
+function loadRazorpayScript() {
+  return new Promise((resolve) => {
+    if (window.Razorpay) {
+      resolve(true);
+      return;
+    }
+    const script = document.createElement('script');
+    script.src = 'https://checkout.razorpay.com/v1/checkout.js';
+    script.onload = () => resolve(true);
+    script.onerror = () => resolve(false);
+    document.body.appendChild(script);
+  });
+}
+
 export default function ApplyWizardModal({
   scheme,
+  userToken = '',
   currentUser = null,
   lang,
   t,
@@ -34,52 +69,90 @@ export default function ApplyWizardModal({
     notes_hi: '',
     dpdp_consent: false,
   });
-  const [pendingDocs, setPendingDocs] = useState([]); // { docType, file, previewUrl, sizeKb }
-  const [selectedDocType, setSelectedDocType] = useState(
-    scheme.required_documents?.[0] || 'aadhaar_card'
-  );
-  const [compressing, setCompressing] = useState(false);
+
+  // Per-slot docs: { [docType]: { file, previewUrl, sizeKb, fromVaultId? } }
+  const [slotDocs, setSlotDocs] = useState({});
+  const [vaultDocs, setVaultDocs] = useState([]);
+  const [compressingDoc, setCompressingDoc] = useState('');
   const [listening, setListening] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
   const [createdOrder, setCreatedOrder] = useState(null);
+  const [payConfig, setPayConfig] = useState(null);
   const [utrInput, setUtrInput] = useState('');
+  const [utrError, setUtrError] = useState('');
   const [confirmingUtr, setConfirmingUtr] = useState(false);
   const [showAi, setShowAi] = useState(false);
+  const [razorpayBusy, setRazorpayBusy] = useState(false);
 
-  const handleFilePick = async (e) => {
+  const requiredDocs = scheme.required_documents?.length
+    ? scheme.required_documents
+    : ['aadhaar_card'];
+
+  useEffect(() => {
+    api.getPaymentConfig().then(setPayConfig).catch(() => {});
+    if (userToken) {
+      api.userListVault(userToken).then(setVaultDocs).catch(() => {});
+    }
+  }, [userToken]);
+
+  const handleSlotFilePick = async (docType, e) => {
     const rawFile = e.target.files?.[0];
     if (!rawFile) return;
 
     let finalFile = rawFile;
-    if (rawFile.type.startsWith('image/')) {
-      setCompressing(true);
+    const isImage =
+      rawFile.type.startsWith('image/') ||
+      /\.(jpe?g|png|webp)$/i.test(rawFile.name || '');
+
+    if (isImage) {
+      setCompressingDoc(docType);
       try {
-        finalFile = await imageCompression(rawFile, {
+        const maxDim = docType.includes('photo') ? 500 : 1600;
+        const compressedBlob = await imageCompression(rawFile, {
           maxSizeMB: 0.45,
-          maxWidthOrHeight: 1600,
-          useWebWorker: true,
+          maxWidthOrHeight: maxDim,
+          useWebWorker: false,
+        });
+        const cleanExt = rawFile.type === 'image/png' ? 'png' : rawFile.type === 'image/webp' ? 'webp' : 'jpg';
+        const safeName = rawFile.name && /\.(jpe?g|png|webp)$/i.test(rawFile.name)
+          ? rawFile.name
+          : `${docType}.${cleanExt}`;
+        finalFile = new File([compressedBlob], safeName, {
+          type: compressedBlob.type || rawFile.type || 'image/jpeg',
         });
       } catch {
         finalFile = rawFile;
       } finally {
-        setCompressing(false);
+        setCompressingDoc('');
       }
     }
 
-    const previewUrl = finalFile.type.startsWith('image/')
-      ? URL.createObjectURL(finalFile)
-      : null;
-    setPendingDocs((prev) => [
+    const previewUrl = isImage ? URL.createObjectURL(finalFile) : null;
+    setSlotDocs((prev) => ({
       ...prev,
-      {
-        docType: selectedDocType,
+      [docType]: {
+        docType,
         file: finalFile,
+        filename: finalFile.name,
         previewUrl,
         sizeKb: Math.max(1, Math.round(finalFile.size / 1024)),
       },
-    ]);
+    }));
     e.target.value = '';
+  };
+
+  const handleSelectFromVault = (docType, vdoc) => {
+    setSlotDocs((prev) => ({
+      ...prev,
+      [docType]: {
+        docType,
+        filename: vdoc.filename,
+        sizeKb: vdoc.file_size_kb,
+        fromVaultId: vdoc.id,
+        previewUrl: vdoc.content_type?.startsWith('image/') ? api.resolveUrl(vdoc.signed_url) : null,
+      },
+    }));
   };
 
   const handleVoiceNote = () => {
@@ -122,13 +195,18 @@ export default function ApplyWizardModal({
         dpdp_consent: form.dpdp_consent,
       });
 
-      for (const item of pendingDocs) {
-        order = await api.uploadDocument(
-          order.tracking_code,
-          item.docType,
-          item.file
-        );
+      // Upload every attached slot doc & optionally save to user's Vault
+      for (const item of Object.values(slotDocs)) {
+        if (item.fromVaultId && userToken) {
+          order = await api.attachVaultDoc(order.tracking_code, item.fromVaultId, userToken);
+        } else if (item.file) {
+          order = await api.uploadDocument(order.tracking_code, item.docType, item.file);
+          if (userToken) {
+            api.userUploadVaultDoc(item.docType, item.file, userToken).catch(() => {});
+          }
+        }
       }
+
       setCreatedOrder(order);
       setStep(3);
       if (mode === 'SELF_FREE') {
@@ -141,20 +219,80 @@ export default function ApplyWizardModal({
     }
   };
 
+  const handleRazorpayPay = async () => {
+    if (!createdOrder) return;
+    setUtrError('');
+    setRazorpayBusy(true);
+    try {
+      const ok = await loadRazorpayScript();
+      if (!ok || !window.Razorpay) {
+        throw new Error(
+          lang === 'hi'
+            ? 'Razorpay लोड नहीं हो सका। कृपया नीचे दिए गए UPI QR से पेमेंट करें।'
+            : 'Could not load Razorpay Checkout. Please use the UPI QR below.'
+        );
+      }
+      const orderData = await api.razorpayCreateOrder(createdOrder.tracking_code);
+      const rzp = new window.Razorpay({
+        key: orderData.key_id,
+        amount: orderData.amount_paise,
+        currency: orderData.currency,
+        name: payConfig?.merchant_name || 'Yojana Sahayak',
+        description: `${schemeName} (${createdOrder.tracking_code})`,
+        order_id: orderData.order_id,
+        prefill: {
+          name: form.citizen_name || currentUser?.name || '',
+          contact: form.citizen_phone || currentUser?.phone || '',
+        },
+        theme: { color: '#1D4ED8' },
+        handler: async (response) => {
+          try {
+            const verified = await api.razorpayVerify({
+              tracking_code: createdOrder.tracking_code,
+              razorpay_order_id: response.razorpay_order_id,
+              razorpay_payment_id: response.razorpay_payment_id,
+              razorpay_signature: response.razorpay_signature,
+            });
+            setCreatedOrder(verified);
+            setShowAi(true);
+          } catch (err) {
+            setUtrError(err.message);
+          }
+        },
+        modal: {
+          ondismiss: () => setRazorpayBusy(false),
+        },
+      });
+      rzp.on('payment.failed', (resp) => {
+        setUtrError(resp?.error?.description || 'Payment failed.');
+      });
+      rzp.open();
+    } catch (err) {
+      setUtrError(err.message);
+    } finally {
+      setRazorpayBusy(false);
+    }
+  };
+
   const handleConfirmUtr = async (e) => {
     e.preventDefault();
-    if (!createdOrder || !utrInput.trim()) return;
+    setUtrError('');
+    const digits = utrInput.replace(/\D/g, '');
+    if (digits.length !== 12) {
+      setUtrError(
+        lang === 'hi'
+          ? 'कृपया ठीक 12-अंक का सही UPI UTR / RRN नंबर डालें (उदाहरण: 412345678901)।'
+          : 'Please enter a valid 12-digit numeric UPI UTR / RRN number.'
+      );
+      return;
+    }
     setConfirmingUtr(true);
     try {
-      const updated = await api.confirmPayment(
-        createdOrder.tracking_code,
-        utrInput.trim()
-      );
+      const updated = await api.confirmPayment(createdOrder.tracking_code, digits);
       setCreatedOrder(updated);
       setUtrInput('');
-      setShowAi(true);
     } catch (err) {
-      alert(err.message);
+      setUtrError(err.message);
     } finally {
       setConfirmingUtr(false);
     }
@@ -173,6 +311,8 @@ export default function ApplyWizardModal({
     annual_income_inr: currentUser?.annual_income_inr,
     occupation: currentUser?.occupation,
   };
+
+  const missingCount = requiredDocs.filter((d) => !slotDocs[d]).length;
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
@@ -253,13 +393,12 @@ export default function ApplyWizardModal({
                 </div>
                 <p className="text-sm text-[#475569] mt-1">
                   {lang === 'hi'
-                    ? 'लाइव AI सहायक: 1-क्लिक कॉपी डेटा, आवाज़ में गाइड और रसीद ट्रैकिंग।'
-                    : 'Live AI Assistant: 1-click copy fields, voice guide & receipt tracking.'}
+                    ? 'डॉक्यूमेंट वॉल्ट + लाइव AI सहायक + रसीद ट्रैकिंग।'
+                    : 'Document vault + live AI Assistant + receipt tracking.'}
                 </p>
               </button>
             </div>
 
-            {/* Eligibility & Required Docs Checklist */}
             <div className="bg-[#F8FAFC] p-4 rounded-xl border border-[#E2E8F0] space-y-3 text-sm">
               <div>
                 <div className="font-bold text-[#0F172A]">
@@ -271,43 +410,20 @@ export default function ApplyWizardModal({
               </div>
               <div>
                 <div className="font-bold text-[#0F172A] mb-1">
-                  {lang === 'hi' ? 'जरूरी डॉक्यूमेंट्स:' : 'Required Documents:'}
+                  {lang === 'hi' ? `जरूरी डॉक्यूमेंट्स (${requiredDocs.length}):` : `Required Documents (${requiredDocs.length}):`}
                 </div>
                 <div className="flex flex-wrap gap-1.5">
-                  {(scheme.required_documents || []).map((doc) => (
+                  {requiredDocs.map((doc) => (
                     <span
                       key={doc}
                       className="text-xs bg-white border border-[#E2E8F0] px-2.5 py-1 rounded-lg text-[#0F172A]"
                     >
-                      {doc.replace(/_/g, ' ')}
+                      {getDocLabel(doc, lang).title}
                     </span>
                   ))}
                 </div>
               </div>
             </div>
-
-            {mode === 'SELF_FREE' && (
-              <div className="p-4 rounded-xl border border-blue-200 bg-blue-50/50 space-y-2">
-                <div className="font-bold text-sm text-[#1D4ED8]">
-                  {lang === 'hi' ? 'खुद भरने के आसान स्टेप्स:' : 'Self-Fill Steps:'}
-                </div>
-                <ol className="list-decimal pl-5 text-sm text-[#0F172A] space-y-1">
-                  {(scheme.self_fill_steps_hi || []).map((s, i) => (
-                    <li key={i}>{s}</li>
-                  ))}
-                </ol>
-                <div className="pt-2">
-                  <a
-                    href={scheme.official_url}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-2 bg-[#1D4ED8] hover:bg-blue-800 text-white font-semibold px-4 min-h-[48px] rounded-xl text-sm"
-                  >
-                    {t('officialSource')} <ExternalLink className="w-4 h-4" />
-                  </a>
-                </div>
-              </div>
-            )}
 
             <button
               type="button"
@@ -321,7 +437,7 @@ export default function ApplyWizardModal({
           </div>
         )}
 
-        {/* STEP 2: BASIC INFO + COMPRESSED DOC UPLOAD + VOICE NOTE */}
+        {/* STEP 2: BASIC INFO + PER-DOCUMENT UPLOAD SLOTS + VAULT */}
         {step === 2 && (
           <form onSubmit={handleCreateOrder} className="space-y-4">
             <div className="grid sm:grid-cols-2 gap-3">
@@ -332,7 +448,6 @@ export default function ApplyWizardModal({
                 <input
                   required
                   type="text"
-                  placeholder={lang === 'hi' ? 'जैसे: रमेश कुमार' : 'e.g. Ramesh Kumar'}
                   value={form.citizen_name}
                   onChange={(e) => setForm({ ...form, citizen_name: e.target.value })}
                   className="w-full rounded-xl border border-[#E2E8F0] px-3 min-h-[48px] text-base"
@@ -340,15 +455,12 @@ export default function ApplyWizardModal({
               </div>
               <div>
                 <label className="block text-sm font-medium text-[#0F172A] mb-1">
-                  {lang === 'hi'
-                    ? 'मोबाइल नंबर (WhatsApp) *'
-                    : 'Mobile Number (WhatsApp) *'}
+                  {lang === 'hi' ? 'मोबाइल नंबर (WhatsApp) *' : 'Mobile Number *'}
                 </label>
                 <input
                   required
                   type="tel"
                   minLength={10}
-                  placeholder="10-digit mobile"
                   value={form.citizen_phone}
                   onChange={(e) => setForm({ ...form, citizen_phone: e.target.value })}
                   className="w-full rounded-xl border border-[#E2E8F0] px-3 min-h-[48px] text-base"
@@ -362,22 +474,128 @@ export default function ApplyWizardModal({
               </label>
               <input
                 type="text"
-                placeholder={
-                  lang === 'hi' ? 'जैसे: लखनऊ / भोपाल' : 'e.g. Lucknow / Bhopal'
-                }
                 value={form.district}
                 onChange={(e) => setForm({ ...form, district: e.target.value })}
                 className="w-full rounded-xl border border-[#E2E8F0] px-3 min-h-[48px] text-base"
               />
             </div>
 
+            {/* Individual Required Document Slots */}
+            <div className="bg-[#F8FAFC] p-4 rounded-xl border border-[#E2E8F0] space-y-3">
+              <div className="flex items-center justify-between flex-wrap gap-2">
+                <div className="font-bold text-sm text-[#0F172A]">
+                  {lang === 'hi'
+                    ? `डॉक्यूमेंट अपलोड (${requiredDocs.length - missingCount}/${requiredDocs.length} तैयार)`
+                    : `Document Slots (${requiredDocs.length - missingCount}/${requiredDocs.length} ready)`}
+                </div>
+                {userToken && (
+                  <span className="text-[11px] font-semibold text-[#15803D] inline-flex items-center gap-1">
+                    <FolderLock className="w-3.5 h-3.5" />
+                    {lang === 'hi' ? 'वॉल्ट में ऑटो-सेव' : 'Auto-saved to Vault'}
+                  </span>
+                )}
+              </div>
+
+              <div className="space-y-2.5">
+                {requiredDocs.map((docKey) => {
+                  const meta = getDocLabel(docKey, lang);
+                  const attached = slotDocs[docKey];
+                  const matchingVault = vaultDocs.find((v) => v.doc_type === docKey);
+
+                  return (
+                    <div
+                      key={docKey}
+                      className={`p-3 rounded-xl border bg-white ${
+                        attached ? 'border-green-300' : 'border-[#E2E8F0]'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="text-sm font-bold text-[#0F172A]">
+                            {meta.title}
+                          </div>
+                          <div className="text-[11px] text-[#475569]">{meta.dim}</div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          {matchingVault && !attached && (
+                            <button
+                              type="button"
+                              onClick={() => handleSelectFromVault(docKey, matchingVault)}
+                              className="inline-flex items-center gap-1 px-3 min-h-[38px] rounded-lg bg-green-50 border border-green-200 text-xs font-bold text-[#15803D]"
+                            >
+                              <FolderLock className="w-3.5 h-3.5" />
+                              {lang === 'hi' ? 'वॉल्ट से चुनें' : 'Use from Vault'}
+                            </button>
+                          )}
+
+                          <label className="cursor-pointer inline-flex items-center gap-1.5 px-3 min-h-[38px] rounded-lg bg-blue-50 border border-blue-200 text-xs font-bold text-[#1D4ED8] hover:bg-blue-100">
+                            <Upload className="w-3.5 h-3.5" />
+                            {compressingDoc === docKey
+                              ? t('compressingImg')
+                              : attached
+                              ? lang === 'hi'
+                                ? 'बदलें'
+                                : 'Change'
+                              : lang === 'hi'
+                              ? 'फाइल चुनें'
+                              : 'Upload'}
+                            <input
+                              type="file"
+                              accept="image/jpeg,image/png,image/webp,application/pdf,.jpg,.jpeg,.png,.webp,.pdf"
+                              onChange={(e) => handleSlotFilePick(docKey, e)}
+                              className="hidden"
+                            />
+                          </label>
+                        </div>
+                      </div>
+
+                      {attached && (
+                        <div className="mt-2.5 pt-2 border-t border-slate-100 flex items-center gap-2.5 text-xs">
+                          {attached.previewUrl ? (
+                            <img
+                              src={attached.previewUrl}
+                              alt={meta.title}
+                              className="w-10 h-10 object-cover rounded border"
+                            />
+                          ) : (
+                            <FileText className="w-8 h-8 text-[#1D4ED8]" />
+                          )}
+                          <div className="flex-1 truncate">
+                            <div className="font-semibold text-[#15803D] truncate">
+                              ✅ {attached.filename}
+                            </div>
+                            <div className="text-[#475569]">
+                              {attached.sizeKb} KB
+                              {attached.fromVaultId ? ' • Vault' : ''}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setSlotDocs((prev) => {
+                                const copy = { ...prev };
+                                delete copy[docKey];
+                                return copy;
+                              })
+                            }
+                            className="text-rose-600 p-1"
+                          >
+                            <X className="w-4 h-4" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
             {/* Notes with Voice Input */}
             <div>
               <div className="flex items-center justify-between mb-1">
                 <label className="text-sm font-medium text-[#0F172A]">
-                  {lang === 'hi'
-                    ? 'पता या जरूरी बात (वॉइस से भी बोल सकते हैं)'
-                    : 'Address or Notes (Voice supported)'}
+                  {lang === 'hi' ? 'अतिरिक्त जानकारी (वॉइस)' : 'Notes (Voice)'}
                 </label>
                 <button
                   type="button"
@@ -388,11 +606,7 @@ export default function ApplyWizardModal({
                       : 'bg-blue-50 text-[#1D4ED8] border-blue-200'
                   }`}
                 >
-                  {listening ? (
-                    <MicOff className="w-3.5 h-3.5" />
-                  ) : (
-                    <Mic className="w-3.5 h-3.5" />
-                  )}
+                  {listening ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
                   {listening ? t('voiceListening') : t('voiceBtn')}
                 </button>
               </div>
@@ -400,91 +614,10 @@ export default function ApplyWizardModal({
                 rows={2}
                 value={form.notes_hi}
                 onChange={(e) => setForm({ ...form, notes_hi: e.target.value })}
-                placeholder={
-                  lang === 'hi'
-                    ? 'जैसे: मेरा आधार मोबाइल से लिंक है...'
-                    : 'Any extra details...'
-                }
                 className="w-full rounded-xl border border-[#E2E8F0] p-3 text-base"
               />
             </div>
 
-            {/* Document Upload (Client-side compressed) */}
-            {mode === 'AGENT_PAID' && (
-              <div className="bg-[#F8FAFC] p-4 rounded-xl border border-[#E2E8F0] space-y-3">
-                <div className="font-bold text-sm text-[#0F172A]">
-                  {lang === 'hi'
-                    ? 'डॉक्यूमेंट्स अपलोड करें (ऑटो-कम्प्रैस < 500KB)'
-                    : 'Upload Documents (Auto-compressed < 500KB)'}
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <select
-                    value={selectedDocType}
-                    onChange={(e) => setSelectedDocType(e.target.value)}
-                    className="rounded-xl border border-[#E2E8F0] px-3 min-h-[48px] text-sm bg-white"
-                  >
-                    {(scheme.required_documents || ['aadhaar_card']).map((d) => (
-                      <option key={d} value={d}>
-                        {d.replace(/_/g, ' ')}
-                      </option>
-                    ))}
-                  </select>
-                  <label className="flex-1 min-w-[180px] cursor-pointer bg-white border-2 border-dashed border-[#1D4ED8] rounded-xl px-4 min-h-[48px] flex items-center justify-center gap-2 text-sm font-semibold text-[#1D4ED8] hover:bg-blue-50">
-                    <Upload className="w-4 h-4" />
-                    {compressing
-                      ? t('compressingImg')
-                      : lang === 'hi'
-                      ? 'फोटो / PDF चुनें'
-                      : 'Pick Photo / PDF'}
-                    <input
-                      type="file"
-                      accept=".jpg,.jpeg,.png,.webp,.pdf"
-                      capture="environment"
-                      onChange={handleFilePick}
-                      className="hidden"
-                    />
-                  </label>
-                </div>
-
-                {pendingDocs.length > 0 && (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
-                    {pendingDocs.map((item, idx) => (
-                      <div
-                        key={idx}
-                        className="flex items-center gap-2 bg-white p-2 rounded-lg border border-[#E2E8F0] text-xs"
-                      >
-                        {item.previewUrl ? (
-                          <img
-                            src={item.previewUrl}
-                            alt={item.docType}
-                            className="w-10 h-10 object-cover rounded"
-                          />
-                        ) : (
-                          <FileText className="w-8 h-8 text-[#1D4ED8]" />
-                        )}
-                        <div className="flex-1 truncate">
-                          <div className="font-semibold truncate">
-                            {item.docType.replace(/_/g, ' ')}
-                          </div>
-                          <div className="text-[#475569]">{item.sizeKb} KB</div>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setPendingDocs((prev) => prev.filter((_, i) => i !== idx))
-                          }
-                          className="text-rose-600 p-1"
-                        >
-                          <X className="w-4 h-4" />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* DPDP Privacy Consent */}
             <label className="flex items-start gap-2.5 text-sm text-[#0F172A] bg-green-50 p-3.5 rounded-xl border border-green-200 cursor-pointer">
               <input
                 type="checkbox"
@@ -508,7 +641,7 @@ export default function ApplyWizardModal({
                 ← {lang === 'hi' ? 'पीछे' : 'Back'}
               </button>
               <button
-                disabled={submitting || compressing}
+                disabled={submitting || Boolean(compressingDoc)}
                 type="submit"
                 className="flex-1 bg-[#EA580C] hover:bg-orange-700 disabled:opacity-60 text-white font-bold min-h-[48px] rounded-xl text-base transition"
               >
@@ -528,13 +661,24 @@ export default function ApplyWizardModal({
           </form>
         )}
 
-        {/* STEP 3: PAY ₹50 & LAUNCH AI ASSISTANT */}
+        {/* STEP 3: STRICT PAYMENT VERIFICATION & AI ASSISTANT */}
         {step === 3 && createdOrder && (
           <div className="space-y-4">
+            {createdOrder.duplicate_reused && (
+              <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 text-xs sm:text-sm flex items-start gap-2">
+                <AlertTriangle className="w-5 h-5 text-[#EA580C] shrink-0 mt-0.5" />
+                <span>
+                  {lang === 'hi'
+                    ? 'आपका इस योजना के लिए पहले से एक सक्रिय आवेदन मौजूद है — डुप्लीकेट आवेदन नहीं बनाया गया। आप उसी को आगे बढ़ा रहे हैं।'
+                    : 'You already have an active application for this scheme — duplicate creation was prevented.'}
+                </span>
+              </div>
+            )}
+
             <div className="bg-green-50 border border-green-200 p-4 rounded-2xl space-y-2">
               <div className="flex items-center gap-2 text-[#15803D] font-bold text-lg">
                 <CheckCircle2 className="w-6 h-6" />
-                {lang === 'hi' ? 'आवेदन सफलतापूर्वक दर्ज हुआ!' : 'Application Created!'}
+                {lang === 'hi' ? 'आवेदन तैयार है!' : 'Application Ready!'}
               </div>
               <div className="text-sm text-[#0F172A]">
                 {lang === 'hi' ? 'आपका ट्रैकिंग कोड:' : 'Your Tracking ID:'}{' '}
@@ -550,64 +694,137 @@ export default function ApplyWizardModal({
                   <div className="font-bold text-base text-[#0F172A] flex items-center gap-1.5">
                     <IndianRupee className="w-4 h-4 text-[#EA580C]" />
                     {lang === 'hi'
-                      ? `₹${createdOrder.fee_inr} UPI पेमेंट करें (QR स्कैन करें या बटन दबाएं)`
-                      : `Pay ₹${createdOrder.fee_inr} via UPI (Scan QR or Tap Button)`}
+                      ? `₹${createdOrder.fee_inr} पेमेंट करें`
+                      : `Pay ₹${createdOrder.fee_inr}`}
                   </div>
-                  {createdOrder.upi_intent_url && (
-                    <div className="flex flex-wrap items-center gap-4">
-                      <div className="p-2.5 bg-white border border-[#E2E8F0] rounded-xl">
-                        <QRCodeSVG value={createdOrder.upi_intent_url} size={130} />
-                      </div>
-                      <div className="flex-1 space-y-2.5">
+
+                  {payConfig?.razorpay_enabled && (
+                    <div className="space-y-2 pb-3 border-b border-[#E2E8F0]">
+                      <button
+                        type="button"
+                        disabled={razorpayBusy}
+                        onClick={handleRazorpayPay}
+                        className="w-full inline-flex items-center justify-center gap-2 bg-[#15803D] hover:bg-green-800 disabled:opacity-60 text-white font-bold px-5 min-h-[52px] rounded-xl text-base shadow-sm transition"
+                      >
+                        <IndianRupee className="w-5 h-5" />
+                        {razorpayBusy
+                          ? lang === 'hi'
+                            ? 'Razorpay खुल रहा है...'
+                            : 'Opening Razorpay...'
+                          : lang === 'hi'
+                          ? `₹${createdOrder.fee_inr} ऑनलाइन पे करें (Auto-Verify UPI)`
+                          : `Pay ₹${createdOrder.fee_inr} Online (Auto-Verify UPI)`}
+                      </button>
+                      <p className="text-[11px] text-[#475569] text-center">
+                        {lang === 'hi'
+                          ? 'पेमेंट होते ही ऑटो-वेरिफाई हो जाएगा और AI सहायक तुरंत सक्रिय हो जाएगा।'
+                          : 'Payment auto-verifies instantly and activates the AI Assistant.'}
+                      </p>
+                    </div>
+                  )}
+
+                  {!payConfig?.razorpay_enabled && (
+                    <div className="text-xs bg-amber-50 border border-amber-200 rounded-lg p-2.5 text-amber-950">
+                      {lang === 'hi'
+                        ? 'स्टैटिक UPI QR पेमेंट ऑटो-डिटेक्ट नहीं होता। पेमेंट के बाद ठीक 12-अंक का UTR नंबर डालें — वेरिफिकेशन के बाद स्टेटस PAID होगा। (ऑटो-पेमेंट के लिए Render में Razorpay Keys जोड़ें।)'
+                        : 'Static UPI QR cannot auto-detect payments. Enter your exact 12-digit UTR — status stays Pending Verification until confirmed.'}
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-4">
+                    <div className="p-2.5 bg-white border border-[#E2E8F0] rounded-xl">
+                      {payConfig?.merchant_qr_url ? (
+                        <img
+                          src={payConfig.merchant_qr_url}
+                          alt="UPI QR"
+                          className="w-36 h-36 object-contain"
+                        />
+                      ) : createdOrder.upi_intent_url ? (
+                        <QRCodeSVG value={createdOrder.upi_intent_url} size={135} />
+                      ) : null}
+                    </div>
+                    <div className="flex-1 space-y-2">
+                      {createdOrder.upi_intent_url && (
                         <a
                           href={createdOrder.upi_intent_url}
                           className="inline-flex items-center justify-center bg-[#15803D] hover:bg-green-800 text-white font-bold text-sm px-5 min-h-[48px] rounded-xl w-full sm:w-auto"
                         >
                           {lang === 'hi'
-                            ? 'UPI App से Pay करें (GPay / PhonePe)'
-                            : 'Pay with UPI App'}
+                            ? 'UPI App खोलें (GPay / PhonePe)'
+                            : 'Open UPI App (GPay / PhonePe)'}
                         </a>
-                        <p className="text-xs text-[#475569]">
-                          {lang === 'hi'
-                            ? 'पेमेंट के बाद 12-अंक का UTR नंबर नीचे डालें — AI सहायक तुरंत शुरू हो जाएगा:'
-                            : 'Enter your 12-digit UTR below after payment to activate AI Assistant:'}
-                        </p>
-                      </div>
+                      )}
+                      {payConfig?.upi_id && (
+                        <div className="text-xs text-[#475569] font-mono">
+                          UPI ID: {payConfig.upi_id}
+                        </div>
+                      )}
                     </div>
-                  )}
+                  </div>
 
-                  <form onSubmit={handleConfirmUtr} className="flex flex-wrap gap-2">
-                    <input
-                      required
-                      type="text"
-                      placeholder={
-                        lang === 'hi' ? '12-अंक का UTR नंबर' : '12-digit UTR number'
-                      }
-                      value={utrInput}
-                      onChange={(e) => setUtrInput(e.target.value)}
-                      className="flex-1 min-w-[200px] rounded-xl border border-[#E2E8F0] px-3 min-h-[48px] text-base bg-white"
-                    />
-                    <button
-                      disabled={confirmingUtr}
-                      type="submit"
-                      className="bg-[#1D4ED8] hover:bg-blue-800 text-white font-bold px-5 min-h-[48px] rounded-xl text-sm"
-                    >
-                      {confirmingUtr
-                        ? '...'
-                        : lang === 'hi'
-                        ? 'UTR कन्फर्म करें'
-                        : 'Confirm UTR'}
-                    </button>
+                  <form onSubmit={handleConfirmUtr} className="space-y-2">
+                    <div className="flex flex-wrap gap-2">
+                      <input
+                        required
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={12}
+                        placeholder={
+                          lang === 'hi'
+                            ? '12-अंक का numeric UTR नंबर'
+                            : '12-digit numeric UTR'
+                        }
+                        value={utrInput}
+                        onChange={(e) => {
+                          setUtrInput(e.target.value.replace(/\D/g, ''));
+                          setUtrError('');
+                        }}
+                        className="flex-1 min-w-[200px] rounded-xl border border-[#E2E8F0] px-3 min-h-[48px] text-base bg-white font-mono"
+                      />
+                      <button
+                        disabled={confirmingUtr}
+                        type="submit"
+                        className="bg-[#1D4ED8] hover:bg-blue-800 text-white font-bold px-5 min-h-[48px] rounded-xl text-sm"
+                      >
+                        {confirmingUtr ? '...' : lang === 'hi' ? 'UTR सबमिट करें' : 'Submit UTR'}
+                      </button>
+                    </div>
+                    {utrError && (
+                      <div className="text-xs font-bold text-rose-700">{utrError}</div>
+                    )}
                   </form>
                 </div>
               )}
+
+            {createdOrder.payment_status === 'VERIFICATION_PENDING' && (
+              <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-sm text-amber-950 space-y-2">
+                <div className="font-bold">
+                  ⏳{' '}
+                  {lang === 'hi'
+                    ? `UTR (${createdOrder.upi_utr}) दर्ज हो गया — पेमेंट वेरिफिकेशन पेंडिंग है।`
+                    : `UTR (${createdOrder.upi_utr}) submitted — verification pending.`}
+                </div>
+                <p className="text-xs">
+                  {lang === 'hi'
+                    ? 'गलत या डुप्लीकेट UTR रिजेक्ट हो जाएगा। तब तक आप नीचे AI गाइड देख सकते हैं।'
+                    : 'Invalid or duplicate UTRs are rejected. You can still preview the AI guide below.'}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setShowAi(true)}
+                  className="inline-flex items-center gap-1.5 px-3.5 min-h-[40px] rounded-xl bg-[#EA580C] text-white font-bold text-xs"
+                >
+                  <Bot className="w-4 h-4" /> {t('openAiAssistant')}
+                </button>
+              </div>
+            )}
 
             {createdOrder.payment_status === 'PAID' && (
               <div className="p-4 rounded-xl bg-green-50 border border-green-200 text-sm font-semibold text-[#15803D]">
                 ✅{' '}
                 {lang === 'hi'
-                  ? `₹50 पेमेंट दर्ज हो गया (UTR: ${createdOrder.upi_utr})। AI सहायक अब सक्रिय है!`
-                  : `₹50 payment recorded (UTR: ${createdOrder.upi_utr}). AI Assistant is now active!`}
+                  ? `₹${createdOrder.fee_inr} पेमेंट वेरिफाई हो गया (Ref: ${createdOrder.upi_utr})।`
+                  : `₹${createdOrder.fee_inr} payment verified (Ref: ${createdOrder.upi_utr}).`}
               </div>
             )}
 

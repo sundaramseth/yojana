@@ -201,7 +201,7 @@ export default function AiAssistantPanel({
                     : 'Ready-to-Copy Form Fields'}
                 </h4>
                 <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-slate-100 text-[#475569]">
-                  {plan.powered_by === 'gemini' ? 'Gemini AI' : 'Smart Guide'}
+                  {plan.powered_by?.toLowerCase().includes('gemini') ? 'Gemini AI' : 'Smart Guide'}
                 </span>
               </div>
               <div className="grid sm:grid-cols-2 gap-2.5">

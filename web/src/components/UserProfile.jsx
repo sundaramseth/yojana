@@ -4,9 +4,12 @@ import {
   CheckCircle2,
   Download,
   FileText,
+  FolderLock,
   IndianRupee,
   LogOut,
   Save,
+  Trash2,
+  Upload,
   User,
   UserPlus,
 } from 'lucide-react';
@@ -15,11 +18,29 @@ import { api } from '../api';
 const STATUS_LABELS = {
   SUBMITTED: { hi: 'दर्ज हुआ', en: 'Submitted', cls: 'bg-blue-50 text-[#1D4ED8] border-blue-200' },
   DOCS_CHECKED: { hi: 'कागज़ जांचे गए', en: 'Docs Checked', cls: 'bg-indigo-50 text-indigo-700 border-indigo-200' },
-  FILLING: { hi: 'AI सहायक सक्रिय', en: 'AI Active', cls: 'bg-orange-50 text-[#EA580C] border-orange-200' },
+  FILLING: { hi: 'फॉर्म भरा जा रहा', en: 'In Progress', cls: 'bg-orange-50 text-[#EA580C] border-orange-200' },
   OTP_REQUIRED: { hi: 'OTP जरूरी', en: 'OTP Needed', cls: 'bg-amber-50 text-amber-800 border-amber-200' },
   COMPLETED: { hi: 'पूरा हुआ', en: 'Completed', cls: 'bg-green-50 text-[#15803D] border-green-200' },
   REJECTED: { hi: 'रद्द', en: 'Rejected', cls: 'bg-rose-50 text-rose-700 border-rose-200' },
 };
+
+const PAY_BADGES = {
+  PAID: { hi: 'भुगतान वेरिफाइड', en: 'Paid & Verified', cls: 'bg-green-50 text-[#15803D] border-green-200' },
+  VERIFICATION_PENDING: { hi: 'UTR वेरिफिकेशन पेंडिंग', en: 'Verification Pending', cls: 'bg-amber-50 text-amber-800 border-amber-200' },
+  PENDING: { hi: 'पेमेंट बाकी', en: 'Payment Pending', cls: 'bg-rose-50 text-rose-700 border-rose-200' },
+  NOT_REQUIRED: { hi: 'फ्री (₹0)', en: 'Free (₹0)', cls: 'bg-slate-100 text-[#475569] border-slate-200' },
+};
+
+const VAULT_DOC_TYPES = [
+  { key: 'aadhaar_card', hi: 'आधार कार्ड', en: 'Aadhaar Card' },
+  { key: 'passport_photo', hi: 'पासपोर्ट फोटो', en: 'Passport Photo' },
+  { key: 'previous_marksheet', hi: 'मार्कशीट', en: 'Marksheet' },
+  { key: 'income_certificate', hi: 'आय प्रमाण पत्र', en: 'Income Cert' },
+  { key: 'caste_certificate', hi: 'जाति प्रमाण पत्र', en: 'Caste Cert' },
+  { key: 'domicile_certificate', hi: 'निवास प्रमाण पत्र', en: 'Domicile Cert' },
+  { key: 'bank_passbook', hi: 'बैंक पासबुक', en: 'Bank Passbook' },
+  { key: 'samagra_id', hi: 'समग्र आईडी', en: 'Samagra ID' },
+];
 
 export default function UserProfile({
   userToken,
@@ -31,7 +52,7 @@ export default function UserProfile({
   onOpenAiAssistant,
   onGoToTrack,
 }) {
-  const [authTab, setAuthTab] = useState('login'); // login | register
+  const [authTab, setAuthTab] = useState('login');
   const [authError, setAuthError] = useState('');
   const [authBusy, setAuthBusy] = useState(false);
 
@@ -56,6 +77,9 @@ export default function UserProfile({
     paid_total_inr: 0,
   });
   const [orders, setOrders] = useState([]);
+  const [vaultDocs, setVaultDocs] = useState([]);
+  const [vaultDocType, setVaultDocType] = useState('aadhaar_card');
+  const [uploadingVault, setUploadingVault] = useState(false);
   const [loadingProfile, setLoadingProfile] = useState(false);
 
   const [editForm, setEditForm] = useState({
@@ -74,12 +98,14 @@ export default function UserProfile({
     if (!token) return;
     setLoadingProfile(true);
     try {
-      const [meRes, ordRes] = await Promise.all([
+      const [meRes, ordRes, vRes] = await Promise.all([
         api.userMe(token),
         api.userMyOrders(token),
+        api.userListVault(token).catch(() => []),
       ]);
       setStats(meRes.stats || {});
       setOrders(ordRes || []);
+      setVaultDocs(vRes || []);
       const u = meRes.user;
       setEditForm({
         name: u.name || '',
@@ -98,9 +124,7 @@ export default function UserProfile({
   };
 
   useEffect(() => {
-    if (userToken) {
-      loadAccountData(userToken);
-    }
+    if (userToken) loadAccountData(userToken);
   }, [userToken]);
 
   const handleLogin = async (e) => {
@@ -123,7 +147,7 @@ export default function UserProfile({
     setAuthError('');
     setAuthBusy(true);
     try {
-      const payload = {
+      const res = await api.userRegister({
         name: regForm.name.trim(),
         phone: regForm.phone.trim(),
         pin: regForm.pin.trim(),
@@ -135,8 +159,7 @@ export default function UserProfile({
         annual_income_inr:
           regForm.annual_income_inr !== '' ? Number(regForm.annual_income_inr) : null,
         preferred_language: lang,
-      };
-      const res = await api.userRegister(payload);
+      });
       setStats(res.stats || {});
       onAuthSuccess(res.access_token, res.user);
     } catch (err) {
@@ -151,17 +174,19 @@ export default function UserProfile({
     setSavingProfile(true);
     setSavedMsg('');
     try {
-      const payload = {
-        name: editForm.name.trim(),
-        state_code: editForm.state_code,
-        district: editForm.district.trim() || null,
-        age: editForm.age !== '' ? Number(editForm.age) : null,
-        gender: editForm.gender,
-        occupation: editForm.occupation,
-        annual_income_inr:
-          editForm.annual_income_inr !== '' ? Number(editForm.annual_income_inr) : null,
-      };
-      const res = await api.userUpdate(payload, userToken);
+      const res = await api.userUpdate(
+        {
+          name: editForm.name.trim(),
+          state_code: editForm.state_code,
+          district: editForm.district.trim() || null,
+          age: editForm.age !== '' ? Number(editForm.age) : null,
+          gender: editForm.gender,
+          occupation: editForm.occupation,
+          annual_income_inr:
+            editForm.annual_income_inr !== '' ? Number(editForm.annual_income_inr) : null,
+        },
+        userToken
+      );
       setStats(res.stats || {});
       onAuthSuccess(userToken, res.user);
       setSavedMsg(lang === 'hi' ? 'प्रोफाइल सेव हो गया!' : 'Profile saved!');
@@ -173,7 +198,32 @@ export default function UserProfile({
     }
   };
 
-  // ================= LOGGED OUT VIEW: PHONE + PIN =================
+  const handleVaultUpload = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadingVault(true);
+    try {
+      const added = await api.userUploadVaultDoc(vaultDocType, file, userToken);
+      setVaultDocs((prev) => [added, ...prev]);
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      setUploadingVault(false);
+      e.target.value = '';
+    }
+  };
+
+  const handleVaultDelete = async (docId) => {
+    if (!confirm(lang === 'hi' ? 'यह डॉक्यूमेंट वॉल्ट से हटाएं?' : 'Delete from vault?')) return;
+    try {
+      await api.userDeleteVaultDoc(docId, userToken);
+      setVaultDocs((prev) => prev.filter((d) => d.id !== docId));
+    } catch (err) {
+      alert(err.message);
+    }
+  };
+
+  // ================= LOGGED OUT VIEW =================
   if (!userToken || !currentUser) {
     return (
       <div className="max-w-lg mx-auto bg-white rounded-2xl border border-[#E2E8F0] p-6 shadow-sm space-y-5">
@@ -224,34 +274,24 @@ export default function UserProfile({
 
         {authTab === 'login' ? (
           <form onSubmit={handleLogin} className="space-y-3.5">
-            <div>
-              <label className="block text-sm font-medium mb-1">
-                {lang === 'hi' ? 'मोबाइल नंबर' : 'Mobile Number'}
-              </label>
-              <input
-                required
-                type="tel"
-                minLength={10}
-                placeholder="10-digit mobile"
-                value={loginForm.phone}
-                onChange={(e) => setLoginForm({ ...loginForm, phone: e.target.value })}
-                className="w-full rounded-xl border border-[#E2E8F0] px-3 min-h-[48px] text-base"
-              />
-            </div>
-            <div>
-              <label className="block text-sm font-medium mb-1">
-                {lang === 'hi' ? '4-अंक का PIN / पासवर्ड' : '4-digit PIN / Password'}
-              </label>
-              <input
-                required
-                type="password"
-                minLength={4}
-                placeholder="••••"
-                value={loginForm.pin}
-                onChange={(e) => setLoginForm({ ...loginForm, pin: e.target.value })}
-                className="w-full rounded-xl border border-[#E2E8F0] px-3 min-h-[48px] text-base"
-              />
-            </div>
+            <input
+              required
+              type="tel"
+              minLength={10}
+              placeholder={lang === 'hi' ? '10-अंक का मोबाइल नंबर' : '10-digit mobile'}
+              value={loginForm.phone}
+              onChange={(e) => setLoginForm({ ...loginForm, phone: e.target.value })}
+              className="w-full rounded-xl border border-[#E2E8F0] px-3 min-h-[48px] text-base"
+            />
+            <input
+              required
+              type="password"
+              minLength={4}
+              placeholder={lang === 'hi' ? '4-अंक का PIN / पासवर्ड' : '4-digit PIN'}
+              value={loginForm.pin}
+              onChange={(e) => setLoginForm({ ...loginForm, pin: e.target.value })}
+              className="w-full rounded-xl border border-[#E2E8F0] px-3 min-h-[48px] text-base"
+            />
             <button
               disabled={authBusy}
               type="submit"
@@ -263,84 +303,43 @@ export default function UserProfile({
         ) : (
           <form onSubmit={handleRegister} className="space-y-3.5">
             <div className="grid sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block text-sm font-medium mb-1">
-                  {lang === 'hi' ? 'पूरा नाम *' : 'Full Name *'}
-                </label>
-                <input
-                  required
-                  type="text"
-                  placeholder={lang === 'hi' ? 'रमेश कुमार' : 'Ramesh Kumar'}
-                  value={regForm.name}
-                  onChange={(e) => setRegForm({ ...regForm, name: e.target.value })}
-                  className="w-full rounded-xl border border-[#E2E8F0] px-3 min-h-[48px] text-base"
-                />
-              </div>
-              <div>
-                <label className="block text-sm font-medium mb-1">
-                  {lang === 'hi' ? 'मोबाइल नंबर *' : 'Mobile Number *'}
-                </label>
-                <input
-                  required
-                  type="tel"
-                  minLength={10}
-                  placeholder="10-digit mobile"
-                  value={regForm.phone}
-                  onChange={(e) => setRegForm({ ...regForm, phone: e.target.value })}
-                  className="w-full rounded-xl border border-[#E2E8F0] px-3 min-h-[48px] text-base"
-                />
-              </div>
-            </div>
-
-            <div className="grid sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block text-sm font-medium mb-1">
-                  {lang === 'hi' ? '4-अंक का PIN बनाएं *' : 'Create 4-digit PIN *'}
-                </label>
-                <input
-                  required
-                  type="password"
-                  minLength={4}
-                  placeholder="••••"
-                  value={regForm.pin}
-                  onChange={(e) => setRegForm({ ...regForm, pin: e.target.value })}
-                  className="w-full rounded-xl border border-[#E2E8F0] px-3 min-h-[48px] text-base"
-                />
-              </div>
-              <div>
-                <label className="block text-sm font-medium mb-1">
-                  {lang === 'hi' ? 'राज्य *' : 'State *'}
-                </label>
-                <select
-                  value={regForm.state_code}
-                  onChange={(e) => setRegForm({ ...regForm, state_code: e.target.value })}
-                  className="w-full rounded-xl border border-[#E2E8F0] px-3 min-h-[48px] text-base bg-white"
-                >
-                  <option value="UP">उत्तर प्रदेश (UP)</option>
-                  <option value="MP">मध्य प्रदेश (MP)</option>
-                </select>
-              </div>
-            </div>
-
-            <div className="grid sm:grid-cols-2 gap-3">
               <input
+                required
                 type="text"
-                placeholder={lang === 'hi' ? 'जिला / शहर (वैकल्पिक)' : 'District (Optional)'}
-                value={regForm.district}
-                onChange={(e) => setRegForm({ ...regForm, district: e.target.value })}
-                className="w-full rounded-xl border border-[#E2E8F0] px-3 min-h-[48px] text-sm"
+                placeholder={lang === 'hi' ? 'पूरा नाम *' : 'Full Name *'}
+                value={regForm.name}
+                onChange={(e) => setRegForm({ ...regForm, name: e.target.value })}
+                className="w-full rounded-xl border border-[#E2E8F0] px-3 min-h-[48px] text-base"
               />
               <input
-                type="number"
-                min="0"
-                max="120"
-                placeholder={lang === 'hi' ? 'उम्र (वैकल्पिक)' : 'Age (Optional)'}
-                value={regForm.age}
-                onChange={(e) => setRegForm({ ...regForm, age: e.target.value })}
-                className="w-full rounded-xl border border-[#E2E8F0] px-3 min-h-[48px] text-sm"
+                required
+                type="tel"
+                minLength={10}
+                placeholder={lang === 'hi' ? 'मोबाइल नंबर *' : 'Mobile Number *'}
+                value={regForm.phone}
+                onChange={(e) => setRegForm({ ...regForm, phone: e.target.value })}
+                className="w-full rounded-xl border border-[#E2E8F0] px-3 min-h-[48px] text-base"
               />
             </div>
-
+            <div className="grid sm:grid-cols-2 gap-3">
+              <input
+                required
+                type="password"
+                minLength={4}
+                placeholder={lang === 'hi' ? '4-अंक का PIN बनाएं *' : 'Create 4-digit PIN *'}
+                value={regForm.pin}
+                onChange={(e) => setRegForm({ ...regForm, pin: e.target.value })}
+                className="w-full rounded-xl border border-[#E2E8F0] px-3 min-h-[48px] text-base"
+              />
+              <select
+                value={regForm.state_code}
+                onChange={(e) => setRegForm({ ...regForm, state_code: e.target.value })}
+                className="w-full rounded-xl border border-[#E2E8F0] px-3 min-h-[48px] text-base bg-white"
+              >
+                <option value="UP">उत्तर प्रदेश (UP)</option>
+                <option value="MP">मध्य प्रदेश (MP)</option>
+              </select>
+            </div>
             <button
               disabled={authBusy}
               type="submit"
@@ -355,10 +354,9 @@ export default function UserProfile({
     );
   }
 
-  // ================= LOGGED IN VIEW: STATS + PROFILE + ORDERS =================
+  // ================= LOGGED IN VIEW =================
   return (
     <div className="space-y-6">
-      {/* Header Banner */}
       <div className="bg-white rounded-2xl border border-[#E2E8F0] p-5 shadow-sm flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
           <div className="w-12 h-12 rounded-2xl bg-[#1D4ED8] text-white flex items-center justify-center font-bold text-lg">
@@ -409,13 +407,97 @@ export default function UserProfile({
         </div>
         <div className="bg-white rounded-2xl border border-[#E2E8F0] p-4 shadow-sm">
           <div className="text-xs font-bold text-[#475569]">
-            {lang === 'hi' ? 'कुल भुगतान' : 'Total Paid'}
+            {lang === 'hi' ? 'वेरिफाइड भुगतान' : 'Verified Paid'}
           </div>
           <div className="text-2xl font-bold text-[#15803D] mt-1 inline-flex items-center">
             <IndianRupee className="w-5 h-5" />
             {stats.paid_total_inr || 0}
           </div>
         </div>
+      </div>
+
+      {/* Document Vault Section */}
+      <div className="bg-white rounded-2xl border border-[#E2E8F0] p-5 shadow-sm space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="font-bold text-base text-[#0F172A] flex items-center gap-2">
+              <FolderLock className="w-5 h-5 text-[#1D4ED8]" />
+              {lang === 'hi'
+                ? 'मेरा डॉक्यूमेंट वॉल्ट (एक बार सेव करें, हर फॉर्म में उपयोग करें)'
+                : 'My Document Vault (Upload once, reuse everywhere)'}
+            </h3>
+            <p className="text-xs text-[#475569]">
+              JPG, PNG, WEBP या PDF (Max 5 MB)
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={vaultDocType}
+              onChange={(e) => setVaultDocType(e.target.value)}
+              className="rounded-xl border border-[#E2E8F0] px-3 min-h-[42px] text-xs bg-[#F8FAFC]"
+            >
+              {VAULT_DOC_TYPES.map((d) => (
+                <option key={d.key} value={d.key}>
+                  {lang === 'hi' ? d.hi : d.en}
+                </option>
+              ))}
+            </select>
+            <label className="cursor-pointer inline-flex items-center gap-1.5 bg-[#1D4ED8] hover:bg-blue-800 text-white font-bold px-4 min-h-[42px] rounded-xl text-xs">
+              <Upload className="w-4 h-4" />
+              {uploadingVault ? '...' : lang === 'hi' ? 'वॉल्ट में अपलोड करें' : 'Add to Vault'}
+              <input
+                type="file"
+                accept="image/jpeg,image/png,image/webp,application/pdf,.jpg,.jpeg,.png,.webp,.pdf"
+                onChange={handleVaultUpload}
+                className="hidden"
+              />
+            </label>
+          </div>
+        </div>
+
+        {vaultDocs.length === 0 ? (
+          <div className="text-xs text-[#475569] bg-[#F8FAFC] p-4 rounded-xl border border-dashed border-[#E2E8F0] text-center">
+            {lang === 'hi'
+              ? 'वॉल्ट खाली है। आधार, फोटो या मार्कशीट यहाँ सेव रखें ताकि आवेदन करते समय दोबारा अपलोड न करना पड़े।'
+              : 'Your vault is empty. Save Aadhaar, Photo, or Marksheet here to reuse across applications.'}
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+            {vaultDocs.map((vd) => (
+              <div
+                key={vd.id}
+                className="p-3 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] flex items-center justify-between gap-2"
+              >
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-[#0F172A] truncate">
+                    {vd.doc_type.replace(/_/g, ' ')}
+                  </div>
+                  <div className="text-[11px] text-[#475569] truncate">
+                    {vd.filename} • {vd.file_size_kb} KB
+                  </div>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  <a
+                    href={api.resolveUrl(vd.signed_url)}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="p-1.5 rounded-lg bg-white border text-[#1D4ED8]"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => handleVaultDelete(vd.id)}
+                    className="p-1.5 rounded-lg bg-white border text-rose-600"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -430,7 +512,6 @@ export default function UserProfile({
           <input
             required
             type="text"
-            placeholder={lang === 'hi' ? 'पूरा नाम' : 'Full Name'}
             value={editForm.name}
             onChange={(e) => setEditForm({ ...editForm, name: e.target.value })}
             className="w-full rounded-xl border border-[#E2E8F0] px-3 min-h-[44px] text-sm"
@@ -473,39 +554,13 @@ export default function UserProfile({
               <option value="other">{lang === 'hi' ? 'अन्य' : 'Other'}</option>
             </select>
           </div>
-          <div className="grid grid-cols-2 gap-2.5">
-            <select
-              value={editForm.occupation}
-              onChange={(e) => setEditForm({ ...editForm, occupation: e.target.value })}
-              className="rounded-xl border border-[#E2E8F0] px-3 min-h-[44px] text-sm bg-white"
-            >
-              <option value="all">{lang === 'hi' ? 'पेशा' : 'Occupation'}</option>
-              <option value="farmer">{lang === 'hi' ? 'किसान' : 'Farmer'}</option>
-              <option value="student">{lang === 'hi' ? 'छात्र' : 'Student'}</option>
-              <option value="unemployed">{lang === 'hi' ? 'युवा/बेरोजगार' : 'Job Seeker'}</option>
-            </select>
-            <input
-              type="number"
-              min="0"
-              step="10000"
-              placeholder={lang === 'hi' ? 'वार्षिक आय (₹)' : 'Annual Income (₹)'}
-              value={editForm.annual_income_inr}
-              onChange={(e) => setEditForm({ ...editForm, annual_income_inr: e.target.value })}
-              className="rounded-xl border border-[#E2E8F0] px-3 min-h-[44px] text-sm"
-            />
-          </div>
-
           <button
             disabled={savingProfile}
             type="submit"
             className="w-full inline-flex items-center justify-center gap-2 bg-[#1D4ED8] hover:bg-blue-800 text-white font-bold min-h-[46px] rounded-xl text-sm"
           >
             <Save className="w-4 h-4" />
-            {savingProfile
-              ? '...'
-              : lang === 'hi'
-              ? 'जानकारी सेव करें'
-              : 'Save Profile'}
+            {savingProfile ? '...' : lang === 'hi' ? 'जानकारी सेव करें' : 'Save Profile'}
           </button>
           {savedMsg && (
             <div className="text-xs font-bold text-[#15803D] flex items-center gap-1 justify-center">
@@ -514,7 +569,7 @@ export default function UserProfile({
           )}
         </form>
 
-        {/* Applications & Payment History */}
+        {/* Applications & Receipts History */}
         <div className="lg:col-span-2 space-y-3">
           <div className="font-bold text-base text-[#0F172A]">
             {lang === 'hi'
@@ -528,9 +583,7 @@ export default function UserProfile({
             </div>
           ) : orders.length === 0 ? (
             <div className="bg-white rounded-2xl border border-[#E2E8F0] p-8 text-center text-sm text-[#475569]">
-              {lang === 'hi'
-                ? 'अभी तक कोई आवेदन नहीं है। "योजनाएँ" टैब से अपना पहला आवेदन शुरू करें।'
-                : 'No applications yet. Start your first one from the Schemes tab.'}
+              {lang === 'hi' ? 'अभी तक कोई आवेदन नहीं है।' : 'No applications yet.'}
             </div>
           ) : (
             orders.map((ord) => {
@@ -539,6 +592,7 @@ export default function UserProfile({
                 en: ord.status,
                 cls: 'bg-slate-100 text-slate-700 border-slate-200',
               };
+              const payBadge = PAY_BADGES[ord.payment_status] || PAY_BADGES.PENDING;
               return (
                 <div
                   key={ord.tracking_code}
@@ -555,33 +609,20 @@ export default function UserProfile({
                           : ord.scheme_name_en || ord.scheme_id}
                       </div>
                     </div>
-                    <span
-                      className={`text-xs font-bold px-2.5 py-1 rounded-full border ${badge.cls}`}
-                    >
+                    <span className={`text-xs font-bold px-2.5 py-1 rounded-full border ${badge.cls}`}>
                       {lang === 'hi' ? badge.hi : badge.en}
                     </span>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-2 text-xs text-[#475569]">
-                    <span className="px-2 py-0.5 rounded bg-slate-100 font-semibold">
-                      {ord.mode === 'AGENT_PAID'
-                        ? lang === 'hi'
-                          ? `AI सहायक (₹${ord.fee_inr})`
-                          : `AI Assisted (₹${ord.fee_inr})`
-                        : lang === 'hi'
-                        ? 'खुद भरें (₹0)'
-                        : 'Manual (₹0)'}
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className={`px-2.5 py-0.5 rounded-full border font-semibold ${payBadge.cls}`}>
+                      {lang === 'hi' ? payBadge.hi : payBadge.en}
+                      {ord.upi_utr ? ` (UTR: ${ord.upi_utr})` : ''}
                     </span>
-                    <span className="px-2 py-0.5 rounded bg-slate-100 font-semibold">
-                      {ord.payment_status === 'PAID'
-                        ? lang === 'hi'
-                          ? `भुगतान पूरा (UTR: ${ord.upi_utr || 'OK'})`
-                          : `Paid (UTR: ${ord.upi_utr || 'OK'})`
-                        : ord.mode === 'SELF_FREE'
-                        ? 'FREE'
-                        : lang === 'hi'
-                        ? 'पेमेंट बाकी'
-                        : 'Payment Pending'}
+                    <span className="px-2 py-0.5 rounded bg-slate-100 text-[#475569] font-semibold">
+                      {lang === 'hi'
+                        ? `कागज़ अपलोड: ${ord.documents?.length || 0}`
+                        : `Docs: ${ord.documents?.length || 0}`}
                     </span>
                   </div>
 
@@ -600,7 +641,7 @@ export default function UserProfile({
                     >
                       <FileText className="w-4 h-4" /> {t('navTrack')}
                     </button>
-                    {ord.receipt?.signed_url && (
+                    {ord.receipt?.signed_url ? (
                       <a
                         href={api.resolveUrl(ord.receipt.signed_url)}
                         target="_blank"
@@ -609,6 +650,10 @@ export default function UserProfile({
                       >
                         <Download className="w-4 h-4" /> {t('downloadReceipt')}
                       </a>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 px-3 min-h-[40px] rounded-xl bg-slate-50 border border-[#E2E8F0] text-[11px] text-[#475569]">
+                        {lang === 'hi' ? 'रसीद: प्रोसेसिंग में' : 'Receipt: Pending'}
+                      </span>
                     )}
                   </div>
                 </div>

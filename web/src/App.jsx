@@ -459,6 +459,7 @@ export default function App() {
       {selectedScheme && (
         <ApplyWizardModal
           scheme={selectedScheme}
+          userToken={userToken}
           currentUser={currentUser}
           lang={lang}
           t={t}

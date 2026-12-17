@@ -56,7 +56,7 @@ def test_health_and_disclaimer(client):
 
     r = client.get("/")
     assert r.status_code == 200
-    assert r.json()["version"] == "2.0.0"
+    assert r.json()["version"] == "2.2.0"
     assert "सरकारी ऐप" in r.json()["disclaimer_hi"]
 
 
@@ -167,8 +167,8 @@ def test_full_citizen_agent_signed_url_otp_and_dpdp_cleanup(client):
 
     pay_res = client.post(f"/api/applications/{code}/confirm-payment", json={"upi_utr": "412345678901"})
     assert pay_res.status_code == 200
-    assert pay_res.json()["payment_status"] == "PAID"
-    assert pay_res.json()["status"] == "FILLING"
+    assert pay_res.json()["payment_status"] == "VERIFICATION_PENDING"
+    assert pay_res.json()["status"] == "SUBMITTED"
 
     login_res = client.post("/api/agent/login", json={"phone": "9999999999", "password": "AdminPass@123"})
     headers = {"Authorization": f"Bearer {login_res.json()['access_token']}"}
@@ -293,7 +293,7 @@ def test_user_profile_register_login_and_order_linking(client):
     paid_code = paid_order.json()["tracking_code"]
     pay_res = client.post(f"/api/applications/{paid_code}/confirm-payment", json={"upi_utr": "556677889900"})
     assert pay_res.status_code == 200
-    assert pay_res.json()["status"] == "FILLING"
+    assert pay_res.json()["payment_status"] == "VERIFICATION_PENDING"
 
     # Update profile
     upd = client.patch("/api/users/me", headers=headers, json={"district": "कानपुर", "age": 35})
@@ -302,7 +302,7 @@ def test_user_profile_register_login_and_order_linking(client):
     assert upd.json()["stats"]["total_orders"] == 2
     assert upd.json()["stats"]["manual_count"] == 1
     assert upd.json()["stats"]["ai_assisted_count"] == 1
-    assert upd.json()["stats"]["paid_total_inr"] == 50
+    assert upd.json()["stats"]["paid_total_inr"] == 0
 
     orders = client.get("/api/users/me/orders", headers=headers)
     assert orders.status_code == 200
@@ -345,3 +345,129 @@ def test_rate_limiting_on_login(client):
         client.post("/api/agent/login", json={"phone": "9999999999", "password": "wrong"})
     res = client.post("/api/agent/login", json={"phone": "9999999999", "password": "wrong"})
     assert res.status_code == 429
+
+
+def test_v21_dedup_vault_mime_upload_and_strict_utr(client):
+    # Register user
+    reg = client.post(
+        "/api/users/register",
+        json={"phone": "9700112233", "name": "पूजा शर्मा", "pin": "4321", "state_code": "MP"},
+    )
+    assert reg.status_code == 201
+    token = reg.json()["access_token"]
+    headers = {"Authorization": f"Bearer {token}"}
+
+    # Payment config endpoint works
+    pc = client.get("/api/payments/config")
+    assert pc.status_code == 200
+    assert pc.json()["razorpay_enabled"] is False
+
+    # Upload a compressed JPEG blob with NO filename extension into Vault
+    v_up = client.post(
+        "/api/users/me/vault",
+        headers=headers,
+        data={"doc_type": "aadhaar_card"},
+        files={"file": ("blob", b"\xff\xd8\xff\xe0fakejpeg", "image/jpeg")},
+    )
+    assert v_up.status_code == 201
+    vault_doc_id = v_up.json()["id"]
+    assert v_up.json()["filename"].endswith(".jpg")
+
+    v_list = client.get("/api/users/me/vault", headers=headers)
+    assert v_list.status_code == 200
+    assert len(v_list.json()) == 1
+
+    # First order
+    o1 = client.post(
+        "/api/applications",
+        json={
+            "scheme_id": "mp-ladli-behna",
+            "citizen_name": "पूजा शर्मा",
+            "citizen_phone": "9700112233",
+            "state_code": "MP",
+            "mode": "AGENT_PAID",
+            "dpdp_consent": True,
+        },
+    )
+    assert o1.status_code == 201
+    code1 = o1.json()["tracking_code"]
+
+    # Duplicate active order for SAME phone + scheme returns existing order (no duplicate!)
+    o2 = client.post(
+        "/api/applications",
+        json={
+            "scheme_id": "mp-ladli-behna",
+            "citizen_name": "पूजा शर्मा",
+            "citizen_phone": "9700112233",
+            "state_code": "MP",
+            "mode": "AGENT_PAID",
+            "dpdp_consent": True,
+        },
+    )
+    assert o2.status_code == 201
+    assert o2.json()["tracking_code"] == code1
+    assert o2.json()["duplicate_reused"] is True
+
+    # Attach Vault doc to order
+    att = client.post(
+        f"/api/applications/{code1}/attach-vault-doc",
+        headers=headers,
+        json={"vault_doc_id": vault_doc_id},
+    )
+    assert att.status_code == 200
+    assert len(att.json()["documents"]) == 1
+
+    # Fake/non-numeric UTR rejected with 400 or 422
+    bad_utr = client.post(f"/api/applications/{code1}/confirm-payment", json={"upi_utr": "abc123"})
+    assert bad_utr.status_code in (400, 422)
+
+    bad_utr2 = client.post(f"/api/applications/{code1}/confirm-payment", json={"upi_utr": "123456abcdef"})
+    assert bad_utr2.status_code == 400
+
+    # Valid 12-digit UTR sets VERIFICATION_PENDING (NOT fake PAID)
+    ok_utr = client.post(f"/api/applications/{code1}/confirm-payment", json={"upi_utr": "998877665544"})
+    assert ok_utr.status_code == 200
+    assert ok_utr.json()["payment_status"] == "VERIFICATION_PENDING"
+
+    # Delete vault doc
+    del_v = client.delete(f"/api/users/me/vault/{vault_doc_id}", headers=headers)
+    assert del_v.status_code == 200
+
+
+def test_v22_ai_scheme_sanitizer_and_upsert(client):
+    from app import ai_assistant
+
+    # Reject non-.gov.in / non-https URLs
+    assert ai_assistant._sanitize_scheme({
+        "id": "fake-scheme",
+        "state_code": "UP",
+        "official_url": "http://random-spam-site.com",
+        "name_en": "Fake",
+        "name_hi": "फर्जी",
+    }) is None
+
+    # Accept valid .gov.in scheme and upsert into DB
+    valid = ai_assistant._sanitize_scheme({
+        "id": "up-test-ai-sync-scheme",
+        "state_code": "UP",
+        "category": "student",
+        "name_en": "UP AI Test Scheme",
+        "name_hi": "यूपी AI टेस्ट योजना",
+        "benefit_en": "₹10,000 Scholarship",
+        "benefit_hi": "₹10,000 छात्रवृत्ति",
+        "official_url": "https://scholarship.up.gov.in",
+        "required_documents": ["aadhaar_card", "previous_marksheet"],
+    })
+    assert valid is not None
+    saved = db.upsert_schemes([valid])
+    assert saved == 1
+
+    fetched = client.get("/api/schemes/up-test-ai-sync-scheme")
+    assert fetched.status_code == 200
+    assert fetched.json()["state_code"] == "UP"
+
+    # Clean up test scheme so 20-scheme count stays consistent for re-runs
+    conn = db._get_conn()
+    db._execute(conn, "DELETE FROM schemes WHERE id = ?", ("up-test-ai-sync-scheme",))
+    conn.commit()
+    conn.close()

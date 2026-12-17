@@ -1,6 +1,7 @@
 import json
 import os
 import random
+import re
 import sqlite3
 import uuid
 import urllib.parse
@@ -209,6 +210,22 @@ def init_db() -> None:
             _execute(
                 conn,
                 """
+                CREATE TABLE IF NOT EXISTS user_documents (
+                    id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL,
+                    doc_type TEXT NOT NULL,
+                    filename TEXT NOT NULL,
+                    content_type TEXT NOT NULL DEFAULT 'application/octet-stream',
+                    storage_bucket TEXT NOT NULL DEFAULT 'citizen-docs',
+                    storage_path TEXT NOT NULL,
+                    file_size_kb INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL
+                )
+                """,
+            )
+            _execute(
+                conn,
+                """
                 CREATE TABLE IF NOT EXISTS audit_logs (
                     id TEXT PRIMARY KEY,
                     actor_type TEXT NOT NULL,
@@ -243,6 +260,22 @@ def init_db() -> None:
                 """,
             )
             _execute(conn, "ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS user_id uuid")
+            _execute(
+                conn,
+                """
+                CREATE TABLE IF NOT EXISTS public.user_documents (
+                    id uuid primary key default gen_random_uuid(),
+                    user_id uuid not null references public.users(id) on delete cascade,
+                    doc_type text not null,
+                    filename text not null,
+                    content_type text not null default 'application/octet-stream',
+                    storage_bucket text not null default 'citizen-docs',
+                    storage_path text not null,
+                    file_size_kb integer not null default 0,
+                    created_at timestamptz not null default now()
+                )
+                """,
+            )
 
         # Upsert all 20 schemes from backend/data/schemes_up_mp.json
         with open(DATA_FILE, "r", encoding="utf-8") as f:
@@ -654,13 +687,31 @@ def build_upi_intent(tracking_code: str, amount_inr: int) -> str:
 def create_order(payload: Dict[str, Any]) -> Dict[str, Any]:
     conn = _get_conn()
     try:
+        norm_phone = _normalize_phone(payload["citizen_phone"])
+        # Prevent duplicate active applications for the same citizen + scheme
+        existing_active = _query_one(
+            conn,
+            """
+            SELECT tracking_code FROM orders
+            WHERE citizen_phone = ? AND scheme_id = ? AND status NOT IN ('COMPLETED', 'REJECTED')
+            ORDER BY created_at DESC LIMIT 1
+            """,
+            (norm_phone, payload["scheme_id"]),
+        )
+        if existing_active:
+            existing_code = existing_active["tracking_code"]
+            conn.close()
+            reused = get_order_by_tracking(existing_code)
+            if reused:
+                reused["duplicate_reused"] = True
+                return reused
+
         order_id = str(uuid.uuid4())
         state_code = payload.get("state_code", "UP")
         tracking_code = f"YJ-{state_code}-{random.randint(1000, 9999)}"
         while _query_one(conn, "SELECT id FROM orders WHERE tracking_code = ?", (tracking_code,)):
             tracking_code = f"YJ-{state_code}-{random.randint(1000, 9999)}"
 
-        norm_phone = _normalize_phone(payload["citizen_phone"])
         linked_user = _query_one(conn, "SELECT id FROM users WHERE phone = ?", (norm_phone,))
         user_id = str(linked_user["id"]) if linked_user else None
 
@@ -768,6 +819,7 @@ def _hydrate_order(conn, row: Dict[str, Any]) -> Dict[str, Any]:
     ]
     res["documents"] = documents
     res["receipt"] = receipt
+    res["duplicate_reused"] = False
     return res
 
 
@@ -928,6 +980,48 @@ def delete_citizen_documents(tracking_code: str, actor_type: str = "citizen", ac
 
 
 def confirm_payment(tracking_code: str, upi_utr: str) -> Optional[Dict[str, Any]]:
+    clean_utr = "".join(ch for ch in (upi_utr or "") if ch.isdigit())
+    if not re.fullmatch(r"\d{12}", clean_utr):
+        raise ValueError("सही 12-अंक का numeric UPI UTR / RRN नंबर डालें (उदाहरण: 412345678901)।")
+
+    order = get_order_by_tracking(tracking_code)
+    if not order:
+        return None
+    now = _now_iso()
+    conn = _get_conn()
+    try:
+        # Reject reusing the same UTR on a different order
+        dup = _query_one(
+            conn,
+            "SELECT tracking_code FROM orders WHERE upi_utr = ? AND tracking_code != ?",
+            (clean_utr, order["tracking_code"]),
+        )
+        if dup:
+            raise ValueError("यह UTR नंबर पहले किसी अन्य आवेदन में उपयोग किया जा चुका है।")
+
+        _execute(
+            conn,
+            "UPDATE orders SET payment_status = 'VERIFICATION_PENDING', upi_utr = ?, updated_at = ? WHERE tracking_code = ?",
+            (clean_utr, now, order["tracking_code"]),
+        )
+        _execute(
+            conn,
+            "INSERT INTO order_logs (id, order_id, status, message_hi, created_at) VALUES (?, ?, ?, ?, ?)",
+            (
+                str(uuid.uuid4()),
+                order["id"],
+                order["status"],
+                f"UTR {clean_utr} दर्ज हुआ। पेमेंट वेरिफिकेशन पेंडिंग है — वेरिफाई होते ही फॉर्म प्रक्रिया आगे बढ़ेगी।",
+                now,
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return get_order_by_tracking(order["tracking_code"])
+
+
+def mark_payment_verified_gateway(tracking_code: str, payment_ref: str) -> Optional[Dict[str, Any]]:
     order = get_order_by_tracking(tracking_code)
     if not order:
         return None
@@ -937,7 +1031,7 @@ def confirm_payment(tracking_code: str, upi_utr: str) -> Optional[Dict[str, Any]
         _execute(
             conn,
             "UPDATE orders SET payment_status = 'PAID', status = 'FILLING', upi_utr = ?, updated_at = ? WHERE tracking_code = ?",
-            (upi_utr, now, order["tracking_code"]),
+            (payment_ref, now, order["tracking_code"]),
         )
         _execute(
             conn,
@@ -946,10 +1040,137 @@ def confirm_payment(tracking_code: str, upi_utr: str) -> Optional[Dict[str, Any]
                 str(uuid.uuid4()),
                 order["id"],
                 "FILLING",
-                f"₹{order['fee_inr']} UPI पेमेंट प्राप्त (UTR: {upi_utr})। AI सहायक सक्रिय हो गया है!",
+                f"₹{order['fee_inr']} पेमेंट गेटवे से ऑटो-वेरिफाई हो गया ({payment_ref})। AI सहायक सक्रिय!",
                 now,
             ),
         )
+        conn.commit()
+    finally:
+        conn.close()
+    return get_order_by_tracking(order["tracking_code"])
+
+
+# ================= USER DOCUMENT VAULT =================
+def add_vault_document(
+    user_id: str,
+    doc_type: str,
+    filename: str,
+    content: bytes,
+    content_type: str,
+) -> Dict[str, Any]:
+    doc_id = str(uuid.uuid4())
+    safe_name = os.path.basename(filename) or "document.bin"
+    bucket = "citizen-docs"
+    storage_path = f"vault/{user_id}/{doc_id}_{safe_name}"
+    storage.upload_file(bucket=bucket, storage_path=storage_path, content=content, content_type=content_type)
+    size_kb = max(1, round(len(content) / 1024))
+    now = _now_iso()
+    conn = _get_conn()
+    try:
+        _execute(
+            conn,
+            """
+            INSERT INTO user_documents (id, user_id, doc_type, filename, content_type, storage_bucket, storage_path, file_size_kb, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (doc_id, user_id, doc_type, safe_name, content_type, bucket, storage_path, size_kb, now),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return {
+        "id": doc_id,
+        "doc_type": doc_type,
+        "filename": safe_name,
+        "content_type": content_type,
+        "file_size_kb": size_kb,
+        "signed_url": storage.get_signed_url(bucket, storage_path, safe_name, expires_in=300),
+        "created_at": now,
+    }
+
+
+def list_vault_documents(user_id: str) -> List[Dict[str, Any]]:
+    conn = _get_conn()
+    try:
+        rows = _query_all(
+            conn,
+            "SELECT * FROM user_documents WHERE user_id = ? ORDER BY created_at DESC",
+            (user_id,),
+        )
+    finally:
+        conn.close()
+    return [
+        {
+            "id": str(r["id"]),
+            "doc_type": r["doc_type"],
+            "filename": r["filename"],
+            "content_type": r.get("content_type") or "application/octet-stream",
+            "file_size_kb": int(r.get("file_size_kb") or 0),
+            "signed_url": storage.get_signed_url(r["storage_bucket"], r["storage_path"], r["filename"], expires_in=300),
+            "created_at": str(r["created_at"]),
+        }
+        for r in rows
+    ]
+
+
+def delete_vault_document(user_id: str, doc_id: str) -> bool:
+    conn = _get_conn()
+    try:
+        row = _query_one(
+            conn,
+            "SELECT * FROM user_documents WHERE id = ? AND user_id = ?",
+            (doc_id, user_id),
+        )
+        if not row:
+            return False
+        storage.delete_file(row["storage_bucket"], row["storage_path"])
+        _execute(conn, "DELETE FROM user_documents WHERE id = ? AND user_id = ?", (doc_id, user_id))
+        conn.commit()
+        return True
+    finally:
+        conn.close()
+
+
+def attach_vault_doc_to_order(user_id: str, tracking_code: str, vault_doc_id: str) -> Optional[Dict[str, Any]]:
+    order = get_order_by_tracking(tracking_code)
+    if not order:
+        return None
+    conn = _get_conn()
+    try:
+        vdoc = _query_one(
+            conn,
+            "SELECT * FROM user_documents WHERE id = ? AND user_id = ?",
+            (vault_doc_id, user_id),
+        )
+        if not vdoc:
+            raise ValueError("वॉल्ट डॉक्यूमेंट नहीं मिला।")
+        doc_id = str(uuid.uuid4())
+        now = _now_iso()
+        expires_at = (_now() + timedelta(days=15)).isoformat()
+        _execute(
+            conn,
+            """
+            INSERT INTO documents (id, order_id, doc_type, filename, storage_bucket, storage_path, is_receipt, expires_at, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                doc_id,
+                order["id"],
+                vdoc["doc_type"],
+                vdoc["filename"],
+                vdoc["storage_bucket"],
+                vdoc["storage_path"],
+                False if is_postgres() else 0,
+                expires_at,
+                now,
+            ),
+        )
+        _execute(
+            conn,
+            "INSERT INTO order_logs (id, order_id, status, message_hi, created_at) VALUES (?, ?, ?, ?, ?)",
+            (str(uuid.uuid4()), order["id"], order["status"], f"वॉल्ट से डॉक्यूमेंट जोड़ा गया: {vdoc['doc_type']} ({vdoc['filename']})", now),
+        )
+        _execute(conn, "UPDATE orders SET updated_at = ? WHERE id = ?", (now, order["id"]))
         conn.commit()
     finally:
         conn.close()
@@ -981,7 +1202,7 @@ def verify_order_payment(tracking_code: str, agent_id: str, verified: bool, note
         return None
     now = _now_iso()
     new_pay_status = "PAID" if verified else "PENDING"
-    new_status = "DOCS_CHECKED" if verified and order["status"] == "SUBMITTED" else order["status"]
+    new_status = "FILLING" if verified and order["status"] in ("SUBMITTED", "DOCS_CHECKED") else order["status"]
     msg = note_hi or ("₹50 UPI पेमेंट वेरिफाई हो गया है। फॉर्म भरने की प्रक्रिया शुरू।" if verified else "पेमेंट वेरिफाई नहीं हो सका, कृपया सही UTR जांचें।")
 
     conn = _get_conn()
@@ -1088,3 +1309,66 @@ def cleanup_expired_docs(actor_id: Optional[str] = "cron") -> int:
         return len(rows)
     finally:
         conn.close()
+
+
+def upsert_schemes(schemes: List[Dict[str, Any]]) -> int:
+    if not schemes:
+        return 0
+    conn = _get_conn()
+    saved = 0
+    now = _now_iso()
+    try:
+        for s in schemes:
+            _execute(
+                conn,
+                """
+                INSERT INTO schemes (
+                    id, state_code, category, name_en, name_hi,
+                    benefit_en, benefit_hi, description_en, description_hi,
+                    official_url, eligibility_rules, eligibility_text_hi, eligibility_text_en,
+                    required_documents, self_fill_steps_hi, agent_fee_inr, is_active, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (id) DO UPDATE SET
+                    state_code = EXCLUDED.state_code,
+                    category = EXCLUDED.category,
+                    name_en = EXCLUDED.name_en,
+                    name_hi = EXCLUDED.name_hi,
+                    benefit_en = EXCLUDED.benefit_en,
+                    benefit_hi = EXCLUDED.benefit_hi,
+                    description_en = EXCLUDED.description_en,
+                    description_hi = EXCLUDED.description_hi,
+                    official_url = EXCLUDED.official_url,
+                    eligibility_rules = EXCLUDED.eligibility_rules,
+                    eligibility_text_hi = EXCLUDED.eligibility_text_hi,
+                    eligibility_text_en = EXCLUDED.eligibility_text_en,
+                    required_documents = EXCLUDED.required_documents,
+                    self_fill_steps_hi = EXCLUDED.self_fill_steps_hi,
+                    agent_fee_inr = EXCLUDED.agent_fee_inr,
+                    is_active = EXCLUDED.is_active
+                """,
+                (
+                    s["id"],
+                    s["state_code"],
+                    s["category"],
+                    s["name_en"],
+                    s["name_hi"],
+                    s["benefit_en"],
+                    s["benefit_hi"],
+                    s["description_en"],
+                    s["description_hi"],
+                    s["official_url"],
+                    json.dumps(s.get("eligibility_rules", {}), ensure_ascii=False),
+                    s["eligibility_text_hi"],
+                    s["eligibility_text_en"],
+                    json.dumps(s.get("required_documents", []), ensure_ascii=False),
+                    json.dumps(s.get("self_fill_steps_hi", []), ensure_ascii=False),
+                    s.get("agent_fee_inr", 50),
+                    True if is_postgres() else 1,
+                    now,
+                ),
+            )
+            saved += 1
+        conn.commit()
+    finally:
+        conn.close()
+    return saved

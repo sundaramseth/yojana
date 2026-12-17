@@ -13,7 +13,13 @@ async function request(path, options = {}) {
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: 'Server Error' }));
-    throw new Error(err.detail || 'Request failed');
+    const msg =
+      typeof err.detail === 'string'
+        ? err.detail
+        : Array.isArray(err.detail)
+        ? err.detail[0]?.msg || 'Invalid input'
+        : 'Request failed';
+    throw new Error(msg);
   }
   return res.json();
 }
@@ -55,12 +61,19 @@ export const api = {
   uploadDocument: (trackingCode, docType, file) => {
     const form = new FormData();
     form.append('doc_type', docType);
-    form.append('file', file);
+    form.append('file', file, file.name || 'document.jpg');
     return request(`/api/applications/${encodeURIComponent(trackingCode)}/documents`, {
       method: 'POST',
       body: form,
     });
   },
+
+  attachVaultDoc: (trackingCode, vaultDocId, token) =>
+    request(`/api/applications/${encodeURIComponent(trackingCode)}/attach-vault-doc`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ vault_doc_id: vaultDocId }),
+    }),
 
   deleteDocuments: (trackingCode) =>
     request(`/api/applications/${encodeURIComponent(trackingCode)}/documents`, {
@@ -73,7 +86,21 @@ export const api = {
       body: JSON.stringify({ upi_utr: upiUtr }),
     }),
 
-  // ================= USER PROFILE (v2.0.0) =================
+  // ================= PAYMENTS CONFIG & RAZORPAY =================
+  getPaymentConfig: () => request('/api/payments/config'),
+
+  razorpayCreateOrder: (trackingCode) =>
+    request(`/api/payments/razorpay/create-order?tracking_code=${encodeURIComponent(trackingCode)}`, {
+      method: 'POST',
+    }),
+
+  razorpayVerify: (payload) =>
+    request('/api/payments/razorpay/verify', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  // ================= USER PROFILE & VAULT =================
   userRegister: (payload) =>
     request('/api/users/register', {
       method: 'POST',
@@ -103,7 +130,29 @@ export const api = {
       headers: { Authorization: `Bearer ${token}` },
     }),
 
-  // ================= AI FORM ASSISTANT (v2.0.0) =================
+  userListVault: (token) =>
+    request('/api/users/me/vault', {
+      headers: { Authorization: `Bearer ${token}` },
+    }),
+
+  userUploadVaultDoc: (docType, file, token) => {
+    const form = new FormData();
+    form.append('doc_type', docType);
+    form.append('file', file, file.name || 'document.jpg');
+    return request('/api/users/me/vault', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+      body: form,
+    });
+  },
+
+  userDeleteVaultDoc: (docId, token) =>
+    request(`/api/users/me/vault/${encodeURIComponent(docId)}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${token}` },
+    }),
+
+  // ================= AI FORM ASSISTANT =================
   aiPrepareForm: (payload) =>
     request('/api/ai/prepare-form', {
       method: 'POST',
