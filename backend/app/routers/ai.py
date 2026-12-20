@@ -80,12 +80,20 @@ def ai_chat(payload: AiChatRequest):
 
 @router.post("/sync-schemes")
 def ai_sync_schemes(
-    save: bool = Query(default=True),
+    _save: bool = Query(default=False, deprecated=True),
     _admin: Dict = Depends(require_admin_or_cron_key),
 ):
+    from ..agents.scheme_agent import scheme_agent
+
     existing_ids = [s["id"] for s in db.list_schemes()]
-    result = ai_assistant.check_live_scheme_updates(existing_ids=existing_ids)
-    if save and result.get("ok") and result.get("suggestions"):
-        saved_count = db.upsert_schemes(result["suggestions"])
-        result["saved_count"] = saved_count
-    return result
+    res = scheme_agent.discover_and_stage(existing_ids=existing_ids)
+    # Backward-compatible keys + truthful staging metadata (never auto-publishes unverified schemes)
+    return {
+        "ok": res.status in ("OK", "NEEDS_REVIEW"),
+        "configured": res.used_ai or res.cache_hit or (res.data.get("status") != "NOT_CONFIGURED"),
+        "fetched_count": res.data.get("staged_count", 0),
+        "saved_count": 0,
+        "staged_count": res.data.get("staged_count", 0),
+        "message": res.warnings[0] if res.warnings else "No new schemes found.",
+        "suggestions": res.data.get("candidates", []),
+    }

@@ -8,7 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from . import config, db
 from .errors import register_exception_handlers
 from .logging_config import get_logger, request_id_var, setup_logging
-from .routers import agents, ai, applications, files, health, payments, schemes, users, vault
+from .routers import agents, agents_ai, ai, applications, files, health, payments, schemes, users, vault
 
 setup_logging(config.LOG_LEVEL)
 logger = get_logger("app")
@@ -97,5 +97,6 @@ app.include_router(vault.router)
 app.include_router(applications.router)
 app.include_router(payments.router)
 app.include_router(ai.router)
+app.include_router(agents_ai.router)
 app.include_router(files.router)
 app.include_router(agents.router)
