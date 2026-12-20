@@ -19,13 +19,23 @@ function showOk(el, msg) {
 function renderProfile(user) {
   loginView.classList.add('hidden');
   readyView.classList.remove('hidden');
-  profileSummary.innerHTML = `
-    <div class="profile-row"><strong>नाम:</strong> ${user.name || '—'}</div>
-    <div class="profile-row"><strong>मोबाइल:</strong> ${user.phone || '—'}</div>
-    <div class="profile-row"><strong>राज्य:</strong> ${user.state_code || '—'} ${user.district ? '(' + user.district + ')' : ''}</div>
-    <div class="profile-row"><strong>उम्र / लिंग:</strong> ${user.age ?? '—'} / ${user.gender || '—'}</div>
-    <div class="profile-row"><strong>वार्षिक आय:</strong> ${user.annual_income_inr ? '₹' + user.annual_income_inr : '—'}</div>
-  `;
+  profileSummary.textContent = '';
+  const rows = [
+    ['नाम:', user.name || '—'],
+    ['मोबाइल:', user.phone || '—'],
+    ['राज्य:', `${user.state_code || '—'}${user.district ? ` (${user.district})` : ''}`],
+    ['उम्र / लिंग:', `${user.age ?? '—'} / ${user.gender || '—'}`],
+    ['वार्षिक आय:', user.annual_income_inr ? `₹${user.annual_income_inr}` : '—'],
+  ];
+  for (const [label, value] of rows) {
+    const row = document.createElement('div');
+    row.className = 'profile-row';
+    const strong = document.createElement('strong');
+    strong.textContent = label + ' ';
+    row.appendChild(strong);
+    row.appendChild(document.createTextNode(String(value)));
+    profileSummary.appendChild(row);
+  }
 }
 
 // Restore saved session

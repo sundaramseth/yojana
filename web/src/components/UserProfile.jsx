@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import imageCompression from 'browser-image-compression';
 import {
   Bot,
   CheckCircle2,
@@ -14,6 +15,7 @@ import {
   UserPlus,
 } from 'lucide-react';
 import { api } from '../api';
+import DocumentVault from './DocumentVault';
 
 const STATUS_LABELS = {
   SUBMITTED: { hi: 'दर्ज हुआ', en: 'Submitted', cls: 'bg-blue-50 text-[#1D4ED8] border-blue-200' },
@@ -32,7 +34,9 @@ const PAY_BADGES = {
 };
 
 const VAULT_DOC_TYPES = [
-  { key: 'aadhaar_card', hi: 'आधार कार्ड', en: 'Aadhaar Card' },
+  { key: 'aadhaar_front', hi: 'आधार कार्ड (आगे / Front)', en: 'Aadhaar Card (Front)' },
+  { key: 'aadhaar_back', hi: 'आधार कार्ड (पीछे / Back)', en: 'Aadhaar Card (Back)' },
+  { key: 'aadhaar_card', hi: 'आधार कार्ड (दोनों / Full)', en: 'Aadhaar Card (Combined)' },
   { key: 'passport_photo', hi: 'पासपोर्ट फोटो', en: 'Passport Photo' },
   { key: 'previous_marksheet', hi: 'मार्कशीट', en: 'Marksheet' },
   { key: 'income_certificate', hi: 'आय प्रमाण पत्र', en: 'Income Cert' },
@@ -199,11 +203,29 @@ export default function UserProfile({
   };
 
   const handleVaultUpload = async (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+    const rawFile = e.target.files?.[0];
+    if (!rawFile) return;
     setUploadingVault(true);
     try {
-      const added = await api.userUploadVaultDoc(vaultDocType, file, userToken);
+      let finalFile = rawFile;
+      const isImage =
+        rawFile.type.startsWith('image/') || /\.(jpe?g|png|webp)$/i.test(rawFile.name || '');
+      if (isImage) {
+        try {
+          const maxDim = vaultDocType.includes('photo') ? 500 : 1600;
+          const blob = await imageCompression(rawFile, {
+            maxSizeMB: 0.45,
+            maxWidthOrHeight: maxDim,
+            useWebWorker: false,
+          });
+          const ext = rawFile.type === 'image/png' ? 'png' : rawFile.type === 'image/webp' ? 'webp' : 'jpg';
+          const safeName = rawFile.name && /\.(jpe?g|png|webp)$/i.test(rawFile.name) ? rawFile.name : `${vaultDocType}.${ext}`;
+          finalFile = new File([blob], safeName, { type: blob.type || rawFile.type || 'image/jpeg' });
+        } catch {
+          finalFile = rawFile;
+        }
+      }
+      const added = await api.userUploadVaultDoc(vaultDocType, finalFile, userToken);
       setVaultDocs((prev) => [added, ...prev]);
     } catch (err) {
       alert(err.message);
@@ -416,89 +438,16 @@ export default function UserProfile({
         </div>
       </div>
 
-      {/* Document Vault Section */}
-      <div className="bg-white rounded-2xl border border-[#E2E8F0] p-5 shadow-sm space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h3 className="font-bold text-base text-[#0F172A] flex items-center gap-2">
-              <FolderLock className="w-5 h-5 text-[#1D4ED8]" />
-              {lang === 'hi'
-                ? 'मेरा डॉक्यूमेंट वॉल्ट (एक बार सेव करें, हर फॉर्म में उपयोग करें)'
-                : 'My Document Vault (Upload once, reuse everywhere)'}
-            </h3>
-            <p className="text-xs text-[#475569]">
-              JPG, PNG, WEBP या PDF (Max 5 MB)
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <select
-              value={vaultDocType}
-              onChange={(e) => setVaultDocType(e.target.value)}
-              className="rounded-xl border border-[#E2E8F0] px-3 min-h-[42px] text-xs bg-[#F8FAFC]"
-            >
-              {VAULT_DOC_TYPES.map((d) => (
-                <option key={d.key} value={d.key}>
-                  {lang === 'hi' ? d.hi : d.en}
-                </option>
-              ))}
-            </select>
-            <label className="cursor-pointer inline-flex items-center gap-1.5 bg-[#1D4ED8] hover:bg-blue-800 text-white font-bold px-4 min-h-[42px] rounded-xl text-xs">
-              <Upload className="w-4 h-4" />
-              {uploadingVault ? '...' : lang === 'hi' ? 'वॉल्ट में अपलोड करें' : 'Add to Vault'}
-              <input
-                type="file"
-                accept="image/jpeg,image/png,image/webp,application/pdf,.jpg,.jpeg,.png,.webp,.pdf"
-                onChange={handleVaultUpload}
-                className="hidden"
-              />
-            </label>
-          </div>
-        </div>
-
-        {vaultDocs.length === 0 ? (
-          <div className="text-xs text-[#475569] bg-[#F8FAFC] p-4 rounded-xl border border-dashed border-[#E2E8F0] text-center">
-            {lang === 'hi'
-              ? 'वॉल्ट खाली है। आधार, फोटो या मार्कशीट यहाँ सेव रखें ताकि आवेदन करते समय दोबारा अपलोड न करना पड़े।'
-              : 'Your vault is empty. Save Aadhaar, Photo, or Marksheet here to reuse across applications.'}
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-            {vaultDocs.map((vd) => (
-              <div
-                key={vd.id}
-                className="p-3 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] flex items-center justify-between gap-2"
-              >
-                <div className="min-w-0">
-                  <div className="text-xs font-bold text-[#0F172A] truncate">
-                    {vd.doc_type.replace(/_/g, ' ')}
-                  </div>
-                  <div className="text-[11px] text-[#475569] truncate">
-                    {vd.filename} • {vd.file_size_kb} KB
-                  </div>
-                </div>
-                <div className="flex items-center gap-1 shrink-0">
-                  <a
-                    href={api.resolveUrl(vd.signed_url)}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="p-1.5 rounded-lg bg-white border text-[#1D4ED8]"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                  </a>
-                  <button
-                    type="button"
-                    onClick={() => handleVaultDelete(vd.id)}
-                    className="p-1.5 rounded-lg bg-white border text-rose-600"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
+      {/* Phase 3 Secure Document Vault & OCR Intelligence */}
+      <DocumentVault
+        userToken={userToken}
+        lang={lang}
+        vaultDocs={vaultDocs}
+        onRefreshVault={async () => {
+          const fresh = await api.userListVault(userToken).catch(() => []);
+          setVaultDocs(fresh || []);
+        }}
+      />
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Saved Personal Info Form */}
@@ -553,6 +502,27 @@ export default function UserProfile({
               <option value="male">{lang === 'hi' ? 'पुरुष' : 'Male'}</option>
               <option value="other">{lang === 'hi' ? 'अन्य' : 'Other'}</option>
             </select>
+          </div>
+          <div className="grid grid-cols-2 gap-2.5">
+            <select
+              value={editForm.occupation}
+              onChange={(e) => setEditForm({ ...editForm, occupation: e.target.value })}
+              className="rounded-xl border border-[#E2E8F0] px-3 min-h-[44px] text-sm bg-white"
+            >
+              <option value="all">{lang === 'hi' ? 'पेशा' : 'Occupation'}</option>
+              <option value="student">{lang === 'hi' ? 'छात्र' : 'Student'}</option>
+              <option value="farmer">{lang === 'hi' ? 'किसान' : 'Farmer'}</option>
+              <option value="unemployed">{lang === 'hi' ? 'बेरोजगार / युवा' : 'Job Seeker'}</option>
+              <option value="other">{lang === 'hi' ? 'अन्य' : 'Other'}</option>
+            </select>
+            <input
+              type="number"
+              min="0"
+              placeholder={lang === 'hi' ? 'वार्षिक आय (₹)' : 'Annual Income (₹)'}
+              value={editForm.annual_income_inr}
+              onChange={(e) => setEditForm({ ...editForm, annual_income_inr: e.target.value })}
+              className="rounded-xl border border-[#E2E8F0] px-3 min-h-[44px] text-sm"
+            />
           </div>
           <button
             disabled={savingProfile}

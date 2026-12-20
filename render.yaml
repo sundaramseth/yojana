@@ -5,10 +5,16 @@ services:
     rootDir: backend
     dockerfilePath: ./Dockerfile
     plan: free
-    healthCheckPath: /health
+    healthCheckPath: /health/ready
     envVars:
       - key: ENVIRONMENT
         value: production
+      - key: LOG_LEVEL
+        value: INFO
+      - key: ENABLE_DOCS
+        value: "false"
+      - key: TRUST_PROXY_HEADERS
+        value: "true"
       - key: ALLOWED_ORIGINS
         sync: false
       - key: DATABASE_URL
@@ -19,15 +25,31 @@ services:
         sync: false
       - key: JWT_SECRET
         generateValue: true
+      - key: JWT_EXPIRE_MINUTES
+        value: "720"
+      - key: ENCRYPTION_KEY
+        generateValue: true
       - key: DEFAULT_AGENT_PHONE
         sync: false
       - key: DEFAULT_AGENT_PASSWORD
         sync: false
       - key: ADMIN_CRON_KEY
         generateValue: true
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-2.0-flash
       - key: MERCHANT_UPI_ID
         sync: false
       - key: MERCHANT_NAME
         value: Yojana Sahayak
+      - key: MERCHANT_QR_URL
+        sync: false
       - key: AGENT_ASSIST_FEE_INR
         value: "50"
+      - key: RAZORPAY_KEY_ID
+        sync: false
+      - key: RAZORPAY_KEY_SECRET
+        sync: false
+      - key: RAZORPAY_WEBHOOK_SECRET
+        sync: false

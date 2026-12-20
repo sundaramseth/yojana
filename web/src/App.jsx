@@ -15,6 +15,7 @@ import ApplyWizardModal from './components/ApplyWizardModal';
 import TrackSection from './components/TrackSection';
 import UserProfile from './components/UserProfile';
 import AiAssistantPanel from './components/AiAssistantPanel';
+import AgentDashboard from './components/AgentDashboard';
 
 const CATEGORIES = [
   { id: 'all', hi: 'सभी', en: 'All' },
@@ -33,7 +34,11 @@ export default function App() {
   const dict = lang === 'hi' ? hi : en;
   const t = (k) => dict[k] || k;
 
-  const [activeTab, setActiveTab] = useState('citizen'); // citizen | track | profile
+  const [activeTab, setActiveTab] = useState(() =>
+    typeof window !== 'undefined' && window.location.pathname.startsWith('/admin')
+      ? 'admin'
+      : 'citizen'
+  ); // citizen | track | profile | admin
   const [stateFilter, setStateFilter] = useState('UP'); // UP | MP | ALL
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -88,6 +93,9 @@ export default function App() {
   };
 
   const handleLogout = () => {
+    if (userToken) {
+      api.userLogout(userToken).catch(() => {});
+    }
     localStorage.removeItem('yojana_user_jwt');
     setUserToken('');
     setCurrentUser(null);
@@ -128,7 +136,7 @@ export default function App() {
     e.preventDefault();
     setEligActive(true);
     fetchSchemes({
-      state: stateFilter === 'ALL' ? 'UP' : stateFilter,
+      state: stateFilter,
       category: categoryFilter,
       age: eligForm.age,
       gender: eligForm.gender,
@@ -433,7 +441,7 @@ export default function App() {
 
         {/* ================= TRACK SECTION ================= */}
         {activeTab === 'track' && (
-          <TrackSection initialOrder={trackedInitialOrder} lang={lang} t={t} />
+          <TrackSection initialOrder={trackedInitialOrder} userToken={userToken} lang={lang} t={t} />
         )}
 
         {/* ================= USER PROFILE ================= */}
@@ -454,6 +462,9 @@ export default function App() {
             }}
           />
         )}
+
+        {/* ================= AGENT / ADMIN PORTAL (/admin) ================= */}
+        {activeTab === 'admin' && <AgentDashboard lang={lang} t={t} />}
       </main>
 
       {selectedScheme && (
@@ -479,6 +490,7 @@ export default function App() {
               schemeId={aiModalTarget.schemeId}
               trackingCode={aiModalTarget.trackingCode}
               profile={currentUser}
+              userToken={userToken}
               lang={lang}
               t={t}
               onClose={() => setAiModalTarget(null)}

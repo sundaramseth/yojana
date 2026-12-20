@@ -1,3 +1,8 @@
+"""DEPRECATED LEGACY MODULE — Kept for backward reference only.
+Active scheme seed data lives in backend/data/schemes_up_mp.json (UP + MP + ALL).
+Do not import this file in new code.
+"""
+
 SCHEMES_SEED = [
     # ================= UTTAR PRADESH (5 SCHEMES) =================
     {

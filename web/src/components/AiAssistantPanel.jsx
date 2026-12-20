@@ -17,6 +17,7 @@ export default function AiAssistantPanel({
   schemeId,
   trackingCode = null,
   profile = null,
+  userToken = '',
   lang = 'hi',
   t,
   onClose,
@@ -36,21 +37,24 @@ export default function AiAssistantPanel({
       setLoading(true);
       setError('');
       try {
-        const res = await api.aiPrepareForm({
-          scheme_id: schemeId,
-          tracking_code: trackingCode || undefined,
-          citizen_name: profile?.name || profile?.citizen_name || undefined,
-          citizen_phone: profile?.phone || profile?.citizen_phone || undefined,
-          state_code: profile?.state_code || undefined,
-          district: profile?.district || undefined,
-          age: profile?.age ? Number(profile.age) : undefined,
-          gender: profile?.gender || undefined,
-          annual_income_inr: profile?.annual_income_inr
-            ? Number(profile.annual_income_inr)
-            : undefined,
-          occupation: profile?.occupation || undefined,
-          lang,
-        });
+        const res = await api.aiPrepareForm(
+          {
+            scheme_id: schemeId,
+            tracking_code: trackingCode || undefined,
+            citizen_name: profile?.name || profile?.citizen_name || undefined,
+            citizen_phone: profile?.phone || profile?.citizen_phone || undefined,
+            state_code: profile?.state_code || undefined,
+            district: profile?.district || undefined,
+            age: profile?.age ? Number(profile.age) : undefined,
+            gender: profile?.gender || undefined,
+            annual_income_inr: profile?.annual_income_inr
+              ? Number(profile.annual_income_inr)
+              : undefined,
+            occupation: profile?.occupation || undefined,
+            lang,
+          },
+          { token: userToken }
+        );
         if (active) setPlan(res);
       } catch (e) {
         if (active) setError(e.message || 'AI सहायक लोड नहीं हो सका।');
@@ -187,17 +191,17 @@ export default function AiAssistantPanel({
               </div>
             </div>
 
-            {/* Chrome Auto-Fill Extension Info */}
+            {/* Website-Only Guided Mode Info (No Chrome Extension Required) */}
             <div className="bg-green-50 border border-green-300 rounded-xl p-3.5 text-xs sm:text-sm text-green-950 space-y-1">
               <div className="font-bold">
                 {lang === 'hi'
-                  ? '⚡ 1-क्लिक ऑटो-फिल (Yojana Sahayak Chrome Extension)'
-                  : '⚡ 1-Click Auto-Fill (Yojana Sahayak Chrome Extension)'}
+                  ? '🌐 वेबसाइट-ओनली गाइडेड मोड (कोई एक्सटेंशन ज़रूरी नहीं)'
+                  : '🌐 Website-Only Guided Mode (No Browser Extension Needed)'}
               </div>
               <p className="text-xs">
                 {lang === 'hi'
-                  ? 'ऊपर से आधिकारिक .gov.in पोर्टल खोलें → Chrome में Yojana Sahayak Extension दबाएं → "इस टैब में फॉर्म ऑटो-फिल करें" पर क्लिक करें। आपका पूरा डेटा अपने आप भर जाएगा; सिर्फ CAPTCHA, OTP और Submit आपको खुद करना होगा।'
-                  : 'Open the official .gov.in portal above → click the Yojana Sahayak Chrome Extension → click "Auto-Fill this tab". Your profile fills automatically; you enter CAPTCHA/OTP and Submit.'}
+                  ? 'नीचे से आधिकारिक .gov.in पोर्टल खोलें और हर बॉक्स के आगे "Copy" दबाकर सीधे फॉर्म में पेस्ट करें। सुरक्षित रूप से CAPTCHA, Aadhaar OTP और final Submit हमेशा आप स्वयं करेंगे।'
+                  : 'Open the official .gov.in portal and use the 1-click "Copy" buttons below to complete the form directly in your browser. You always enter CAPTCHA/OTP and perform final Submit yourself.'}
               </p>
             </div>
 

@@ -23,7 +23,7 @@
   "applyBtn": "Apply / AI Guide",
   "selfFree": "Fill Yourself (₹0 Free)",
   "agentPaid": "AI Assisted Guide (₹50)",
-  "dpdpBadge": "DPDP Privacy: Your documents are encrypted and auto-deleted 15 days after completion.",
+  "dpdpBadge": "DPDP Privacy: Documents are stored privately (AES-256-GCM when enabled) and application copies auto-delete 15 days after completion. Never share OTPs with anyone.",
   "step1Title": "1. Choose Mode",
   "step2Title": "2. Info & Docs",
   "step3Title": "3. Pay & AI Assistant",
@@ -32,7 +32,7 @@
   "voiceUnsupported": "Voice input is not supported in this browser",
   "compressingImg": "Compressing photo for slow networks...",
   "trackTitle": "Track Your Application Live",
-  "trackPlaceholder": "Tracking Code (e.g. YJ-UP-4821)",
+  "trackPlaceholder": "Tracking Code (e.g. YJ-UP-4K2M-9R7P)",
   "phonePlaceholder": "10-digit Mobile Number",
   "lookupBtn": "Check Status",
   "myOrdersBtn": "View My Orders",
@@ -47,5 +47,7 @@
   "aiListenBtn": "Listen (Voice)",
   "aiStopBtn": "Stop",
   "aiCopyBtn": "Copy",
-  "aiCopiedBtn": "Copied"
+  "aiCopiedBtn": "Copied",
+  "agentLoginTitle": "Agent / Admin Operations Portal",
+  "agentLoginBtn": "Sign In to Dashboard"
 }

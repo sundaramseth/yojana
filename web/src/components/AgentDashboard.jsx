@@ -18,6 +18,8 @@ const QUEUE_TABS = [
   { id: 'READY', labelHi: 'भरने के लिए तैयार', labelEn: 'Ready to Fill' },
   { id: 'OTP_REQUIRED', labelHi: 'OTP बाकी', labelEn: 'OTP Needed' },
   { id: 'COMPLETED', labelHi: 'पूर्ण', labelEn: 'Completed' },
+  { id: 'REJECTED', labelHi: 'रद्द', labelEn: 'Rejected' },
+  { id: 'ALL', labelHi: 'सभी', labelEn: 'All' },
 ];
 
 export default function AgentDashboard({ lang, t }) {
@@ -95,9 +97,9 @@ export default function AgentDashboard({ lang, t }) {
     setTimeout(() => setCopiedKey(''), 1500);
   };
 
-  const handleVerifyPayment = async (code) => {
+  const handleVerifyPayment = async (code, verified = true) => {
     try {
-      const updated = await api.verifyAgentPayment(code, token);
+      const updated = await api.verifyAgentPayment(code, token, verified);
       setSelectedOrder(updated);
       loadOrders(token);
     } catch (err) {
@@ -187,6 +189,7 @@ export default function AgentDashboard({ lang, t }) {
     if (queueTab === 'READY') return o.status === 'DOCS_CHECKED' || o.status === 'FILLING';
     if (queueTab === 'OTP_REQUIRED') return o.status === 'OTP_REQUIRED';
     if (queueTab === 'COMPLETED') return o.status === 'COMPLETED';
+    if (queueTab === 'REJECTED') return o.status === 'REJECTED';
     return true;
   });
 
@@ -343,17 +346,24 @@ export default function AgentDashboard({ lang, t }) {
               <div className="flex flex-wrap gap-2 pt-2 border-t border-[#E2E8F0]">
                 <button
                   type="button"
-                  onClick={() => handleVerifyPayment(selectedOrder.tracking_code)}
+                  onClick={() => handleVerifyPayment(selectedOrder.tracking_code, true)}
                   className="bg-[#15803D] hover:bg-green-800 text-white text-xs font-bold px-3.5 min-h-[44px] rounded-xl inline-flex items-center gap-1.5"
                 >
                   <CheckCircle2 className="w-4 h-4" /> Verify UTR Payment
                 </button>
                 <button
                   type="button"
+                  onClick={() => handleVerifyPayment(selectedOrder.tracking_code, false)}
+                  className="bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold px-3.5 min-h-[44px] rounded-xl inline-flex items-center gap-1.5"
+                >
+                  Reject Payment
+                </button>
+                <button
+                  type="button"
                   onClick={() => handleRequestOtp(selectedOrder.tracking_code)}
                   className="bg-[#EA580C] hover:bg-orange-700 text-white text-xs font-bold px-3.5 min-h-[44px] rounded-xl inline-flex items-center gap-1.5"
                 >
-                  <MessageCircle className="w-4 h-4" /> WhatsApp Citizen for OTP
+                  <MessageCircle className="w-4 h-4" /> Notify Citizen (Portal OTP)
                 </button>
               </div>
 

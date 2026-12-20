@@ -1,6 +1,31 @@
 const rawBase = import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000';
 const API_BASE = rawBase.replace(/\/+$/, '');
 
+function authHeaders({ token = '', orderToken = '' } = {}) {
+  const h = {};
+  if (token) h.Authorization = `Bearer ${token}`;
+  if (orderToken) h['X-Order-Token'] = orderToken;
+  return h;
+}
+
+export function getStoredOrderToken(trackingCode) {
+  if (!trackingCode) return '';
+  try {
+    return sessionStorage.getItem(`yojana_order_tok_${trackingCode.toUpperCase()}`) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function saveOrderToken(trackingCode, token) {
+  if (!trackingCode || !token) return;
+  try {
+    sessionStorage.setItem(`yojana_order_tok_${trackingCode.toUpperCase()}`, token);
+  } catch {
+    // ignore storage errors
+  }
+}
+
 async function request(path, options = {}) {
   const isFormData = options.body instanceof FormData;
   const headers = isFormData
@@ -15,26 +40,33 @@ async function request(path, options = {}) {
     });
   } catch {
     throw new Error(
-      'सर्वर से कनेक्शन नहीं हो पाया (Failed to fetch)। Render फ्री सर्वर जागने में 30-50 सेकंड लेता है—कृपया थोड़ी देर बाद दोबारा कोशिश करें।'
+      'सर्वर से कनेक्शन नहीं हो पाया (Failed to fetch)। कृपया थोड़ी देर बाद दोबारा कोशिश करें।'
     );
   }
+
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: 'Server Error' }));
     const msg =
-      typeof err.detail === 'string'
+      typeof err?.error?.message === 'string'
+        ? err.error.message
+        : typeof err?.detail === 'string'
         ? err.detail
-        : Array.isArray(err.detail)
+        : Array.isArray(err?.detail)
         ? err.detail[0]?.msg || 'Invalid input'
         : 'Request failed';
-    throw new Error(msg);
+    const e = new Error(msg);
+    e.status = res.status;
+    e.code = err?.error?.code || 'HTTP_ERROR';
+    throw e;
   }
   return res.json();
 }
 
 export const api = {
   resolveUrl: (pathOrUrl) =>
-    pathOrUrl.startsWith('http') ? pathOrUrl : `${API_BASE}${pathOrUrl}`,
+    pathOrUrl && pathOrUrl.startsWith('http') ? pathOrUrl : `${API_BASE}${pathOrUrl}`,
 
+  // ================= SCHEMES & ELIGIBILITY =================
   getSchemes: ({ state, category, age, gender, income, occupation } = {}) => {
     const params = new URLSearchParams();
     if (state && state !== 'ALL') params.set('state', state);
@@ -47,30 +79,53 @@ export const api = {
     return request(qs ? `/api/schemes?${qs}` : '/api/schemes');
   },
 
+  getSchemeDetail: (schemeId) =>
+    request(`/api/schemes/${encodeURIComponent(schemeId)}`),
+
   checkEligibility: (payload) =>
     request('/api/eligibility', { method: 'POST', body: JSON.stringify(payload) }),
 
-  createOrder: (payload) =>
-    request('/api/applications', { method: 'POST', body: JSON.stringify(payload) }),
+  // ================= APPLICATIONS & TRACKING =================
+  createOrder: async (payload, token = '') => {
+    const order = await request('/api/applications', {
+      method: 'POST',
+      headers: authHeaders({ token }),
+      body: JSON.stringify(payload),
+    });
+    if (order?.tracking_code && order?.order_token) {
+      saveOrderToken(order.tracking_code, order.order_token);
+    }
+    return order;
+  },
 
-  citizenLookup: (phone, trackingCode) =>
-    request('/api/citizen/lookup', {
+  citizenLookup: async (phone, trackingCode) => {
+    const order = await request('/api/citizen/lookup', {
       method: 'POST',
       body: JSON.stringify({ phone, tracking_code: trackingCode.trim() }),
+    });
+    if (order?.tracking_code && order?.order_token) {
+      saveOrderToken(order.tracking_code, order.order_token);
+    }
+    return order;
+  },
+
+  getCitizenOrders: (phone, token = '') =>
+    request(`/api/citizen/orders?phone=${encodeURIComponent((phone || '').trim())}`, {
+      headers: authHeaders({ token }),
     }),
 
-  getCitizenOrders: (phone) =>
-    request(`/api/citizen/orders?phone=${encodeURIComponent(phone.trim())}`),
+  trackApplication: (trackingCode, { token = '', orderToken = '' } = {}) =>
+    request(`/api/applications/${encodeURIComponent(trackingCode.trim())}`, {
+      headers: authHeaders({ token, orderToken: orderToken || getStoredOrderToken(trackingCode) }),
+    }),
 
-  trackApplication: (trackingCode) =>
-    request(`/api/applications/${encodeURIComponent(trackingCode.trim())}`),
-
-  uploadDocument: (trackingCode, docType, file) => {
+  uploadDocument: (trackingCode, docType, file, { token = '', orderToken = '' } = {}) => {
     const form = new FormData();
     form.append('doc_type', docType);
     form.append('file', file, file.name || 'document.jpg');
     return request(`/api/applications/${encodeURIComponent(trackingCode)}/documents`, {
       method: 'POST',
+      headers: authHeaders({ token, orderToken: orderToken || getStoredOrderToken(trackingCode) }),
       body: form,
     });
   },
@@ -78,36 +133,43 @@ export const api = {
   attachVaultDoc: (trackingCode, vaultDocId, token) =>
     request(`/api/applications/${encodeURIComponent(trackingCode)}/attach-vault-doc`, {
       method: 'POST',
-      headers: { Authorization: `Bearer ${token}` },
+      headers: authHeaders({ token }),
       body: JSON.stringify({ vault_doc_id: vaultDocId }),
     }),
 
-  deleteDocuments: (trackingCode) =>
+  deleteDocuments: (trackingCode, { token = '', orderToken = '' } = {}) =>
     request(`/api/applications/${encodeURIComponent(trackingCode)}/documents`, {
       method: 'DELETE',
+      headers: authHeaders({ token, orderToken: orderToken || getStoredOrderToken(trackingCode) }),
     }),
 
-  confirmPayment: (trackingCode, upiUtr) =>
+  confirmPayment: (trackingCode, upiUtr, { token = '', orderToken = '' } = {}) =>
     request(`/api/applications/${encodeURIComponent(trackingCode)}/confirm-payment`, {
       method: 'POST',
+      headers: authHeaders({ token, orderToken: orderToken || getStoredOrderToken(trackingCode) }),
       body: JSON.stringify({ upi_utr: upiUtr }),
     }),
 
   // ================= PAYMENTS CONFIG & RAZORPAY =================
   getPaymentConfig: () => request('/api/payments/config'),
 
-  razorpayCreateOrder: (trackingCode) =>
+  razorpayCreateOrder: (trackingCode, { token = '', orderToken = '' } = {}) =>
     request(`/api/payments/razorpay/create-order?tracking_code=${encodeURIComponent(trackingCode)}`, {
       method: 'POST',
+      headers: authHeaders({ token, orderToken: orderToken || getStoredOrderToken(trackingCode) }),
     }),
 
-  razorpayVerify: (payload) =>
+  razorpayVerify: (payload, { token = '', orderToken = '' } = {}) =>
     request('/api/payments/razorpay/verify', {
       method: 'POST',
+      headers: authHeaders({
+        token,
+        orderToken: orderToken || getStoredOrderToken(payload?.tracking_code),
+      }),
       body: JSON.stringify(payload),
     }),
 
-  // ================= USER PROFILE & VAULT =================
+  // ================= USER PROFILE, VAULT & CONSENTS =================
   userRegister: (payload) =>
     request('/api/users/register', {
       method: 'POST',
@@ -120,52 +182,110 @@ export const api = {
       body: JSON.stringify({ phone, pin }),
     }),
 
+  userLogout: (token) =>
+    request('/api/users/logout', {
+      method: 'POST',
+      headers: authHeaders({ token }),
+    }),
+
   userMe: (token) =>
     request('/api/users/me', {
-      headers: { Authorization: `Bearer ${token}` },
+      headers: authHeaders({ token }),
     }),
 
   userUpdate: (payload, token) =>
     request('/api/users/me', {
       method: 'PATCH',
-      headers: { Authorization: `Bearer ${token}` },
+      headers: authHeaders({ token }),
       body: JSON.stringify(payload),
     }),
 
   userMyOrders: (token) =>
     request('/api/users/me/orders', {
-      headers: { Authorization: `Bearer ${token}` },
+      headers: authHeaders({ token }),
     }),
 
-  userListVault: (token) =>
-    request('/api/users/me/vault', {
-      headers: { Authorization: `Bearer ${token}` },
-    }),
+  getVaultCategories: () => request('/api/vault/categories'),
 
-  userUploadVaultDoc: (docType, file, token) => {
+  userListVault: (token, category = '') => {
+    const qs = category && category !== 'all' ? `?category=${encodeURIComponent(category)}` : '';
+    return request(`/api/users/me/vault${qs}`, {
+      headers: authHeaders({ token }),
+    });
+  },
+
+  userUploadVaultDoc: (docType, file, token, options = {}) => {
     const form = new FormData();
     form.append('doc_type', docType);
+    if (options.category) form.append('category', options.category);
+    if (options.retentionDays) form.append('retention_days', String(options.retentionDays));
+    if (options.ocrConsent !== undefined) form.append('ocr_consent', String(Boolean(options.ocrConsent)));
+    if (options.autoExtract !== undefined) form.append('auto_extract', String(Boolean(options.autoExtract)));
+    if (options.allowDuplicate !== undefined) form.append('allow_duplicate', String(Boolean(options.allowDuplicate)));
     form.append('file', file, file.name || 'document.jpg');
     return request('/api/users/me/vault', {
       method: 'POST',
-      headers: { Authorization: `Bearer ${token}` },
+      headers: authHeaders({ token }),
       body: form,
     });
   },
 
+  userPreviewVaultDoc: (docId, token) =>
+    request(`/api/users/me/vault/${encodeURIComponent(docId)}/preview`, {
+      headers: authHeaders({ token }),
+    }),
+
+  userUpdateVaultRetention: (docId, retentionDays, token) =>
+    request(`/api/users/me/vault/${encodeURIComponent(docId)}/retention`, {
+      method: 'PATCH',
+      headers: authHeaders({ token }),
+      body: JSON.stringify({ retention_days: Number(retentionDays) }),
+    }),
+
   userDeleteVaultDoc: (docId, token) =>
     request(`/api/users/me/vault/${encodeURIComponent(docId)}`, {
       method: 'DELETE',
-      headers: { Authorization: `Bearer ${token}` },
+      headers: authHeaders({ token }),
+    }),
+
+  userExtractVaultDoc: (docId, token, grantOcrConsent = true) =>
+    request(
+      `/api/users/me/vault/${encodeURIComponent(docId)}/extract?grant_ocr_consent=${Boolean(grantOcrConsent)}`,
+      {
+        method: 'POST',
+        headers: authHeaders({ token }),
+      }
+    ),
+
+  userGetVaultExtraction: (docId, token) =>
+    request(`/api/users/me/vault/${encodeURIComponent(docId)}/extraction`, {
+      headers: authHeaders({ token }),
+    }),
+
+  userReviewVaultExtraction: (docId, payload, token) =>
+    request(`/api/users/me/vault/${encodeURIComponent(docId)}/extraction`, {
+      method: 'PATCH',
+      headers: authHeaders({ token }),
+      body: JSON.stringify(payload),
+    }),
+
+  userVerifiedProfile: (token) =>
+    request('/api/users/me/verified-profile', {
+      headers: authHeaders({ token }),
+    }),
+
+  recordConsent: (payload, token = '') =>
+    request('/api/consents', {
+      method: 'POST',
+      headers: authHeaders({ token }),
+      body: JSON.stringify(payload),
     }),
 
   // ================= AI FORM ASSISTANT =================
-  getSchemeDetail: (schemeId) =>
-    request(`/api/schemes/${encodeURIComponent(schemeId)}`),
-
-  aiVerifyDocument: (docType, file) => {
+  aiVerifyDocument: (docType, file, aiConsent = false) => {
     const form = new FormData();
     form.append('doc_type', docType);
+    form.append('ai_consent', String(Boolean(aiConsent)));
     form.append('file', file, file.name || 'document.jpg');
     return request('/api/ai/verify-document', {
       method: 'POST',
@@ -179,10 +299,57 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-
-  aiPrepareForm: (payload) =>
+  aiPrepareForm: (payload, { token = '', orderToken = '' } = {}) =>
     request('/api/ai/prepare-form', {
       method: 'POST',
+      headers: authHeaders({
+        token,
+        orderToken: orderToken || getStoredOrderToken(payload?.tracking_code),
+      }),
       body: JSON.stringify(payload),
     }),
+
+  // ================= AGENT & ADMIN OPS =================
+  agentLogin: (phone, password) =>
+    request('/api/agent/login', {
+      method: 'POST',
+      body: JSON.stringify({ phone, password }),
+    }),
+
+  getAgentOrders: (status = 'ALL', token = '') => {
+    const qs = status && status !== 'ALL' ? `?status=${encodeURIComponent(status)}` : '';
+    return request(`/api/agent/orders${qs}`, {
+      headers: authHeaders({ token }),
+    });
+  },
+
+  verifyAgentPayment: (trackingCode, token, verified = true, noteHi = undefined) =>
+    request(`/api/agent/orders/${encodeURIComponent(trackingCode)}/verify-payment`, {
+      method: 'POST',
+      headers: authHeaders({ token }),
+      body: JSON.stringify({ verified, ...(noteHi ? { note_hi: noteHi } : {}) }),
+    }),
+
+  requestAgentOtp: (trackingCode, token) =>
+    request(`/api/agent/orders/${encodeURIComponent(trackingCode)}/request-otp`, {
+      method: 'POST',
+      headers: authHeaders({ token }),
+    }),
+
+  updateAgentOrderStatus: (trackingCode, payload, token) =>
+    request(`/api/agent/orders/${encodeURIComponent(trackingCode)}/status`, {
+      method: 'PATCH',
+      headers: authHeaders({ token }),
+      body: JSON.stringify(payload),
+    }),
+
+  uploadAgentReceipt: (trackingCode, file, token) => {
+    const form = new FormData();
+    form.append('file', file, file.name || 'receipt.pdf');
+    return request(`/api/agent/orders/${encodeURIComponent(trackingCode)}/receipt`, {
+      method: 'POST',
+      headers: authHeaders({ token }),
+      body: form,
+    });
+  },
 };

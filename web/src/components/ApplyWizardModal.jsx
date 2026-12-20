@@ -17,6 +17,7 @@ import {
   MessageCircle,
 } from 'lucide-react';
 import { api } from '../api';
+import { loadRazorpayScript } from '../utils/razorpay';
 import AiAssistantPanel from './AiAssistantPanel';
 
 const DOC_META = {
@@ -36,21 +37,6 @@ function getDocLabel(docKey, lang) {
   const meta = DOC_META[docKey];
   if (meta) return { title: lang === 'hi' ? meta.hi : meta.en, dim: meta.dim };
   return { title: docKey.replace(/_/g, ' '), dim: 'JPG/PNG/WEBP/PDF' };
-}
-
-
-function loadRazorpayScript() {
-  return new Promise((resolve) => {
-    if (window.Razorpay) {
-      resolve(true);
-      return;
-    }
-    const script = document.createElement('script');
-    script.src = 'https://checkout.razorpay.com/v1/checkout.js';
-    script.onload = () => resolve(true);
-    script.onerror = () => resolve(false);
-    document.body.appendChild(script);
-  });
 }
 
 export default function ApplyWizardModal({
@@ -76,6 +62,7 @@ export default function ApplyWizardModal({
   const [slotDocs, setSlotDocs] = useState({});
   const [vaultDocs, setVaultDocs] = useState([]);
   const [compressingDoc, setCompressingDoc] = useState('');
+  const [aiDocConsent, setAiDocConsent] = useState(false);
   const [listening, setListening] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
@@ -100,6 +87,41 @@ export default function ApplyWizardModal({
       api.userListVault(userToken).then(setVaultDocs).catch(() => {});
     }
   }, [userToken]);
+
+  useEffect(() => {
+    return () => {
+      Object.values(slotDocs).forEach((item) => {
+        if (item?.previewUrl?.startsWith('blob:')) {
+          URL.revokeObjectURL(item.previewUrl);
+        }
+      });
+    };
+  }, []);
+
+  const handleRunAiDocCheck = (docType, file) => {
+    if (!aiDocConsent || !file) return;
+    setSlotDocs((prev) =>
+      prev[docType]
+        ? { ...prev, [docType]: { ...prev[docType], aiChecking: true, aiCheck: null } }
+        : prev
+    );
+    api
+      .aiVerifyDocument(docType, file, true)
+      .then((res) => {
+        setSlotDocs((prev) =>
+          prev[docType]
+            ? { ...prev, [docType]: { ...prev[docType], aiChecking: false, aiCheck: res } }
+            : prev
+        );
+      })
+      .catch(() => {
+        setSlotDocs((prev) =>
+          prev[docType]
+            ? { ...prev, [docType]: { ...prev[docType], aiChecking: false, aiCheck: null } }
+            : prev
+        );
+      });
+  };
 
   const handleSlotFilePick = async (docType, e) => {
     const rawFile = e.target.files?.[0];
@@ -133,6 +155,11 @@ export default function ApplyWizardModal({
       }
     }
 
+    const oldPreview = slotDocs[docType]?.previewUrl;
+    if (oldPreview?.startsWith('blob:')) {
+      URL.revokeObjectURL(oldPreview);
+    }
+
     const previewUrl = isImage ? URL.createObjectURL(finalFile) : null;
     setSlotDocs((prev) => ({
       ...prev,
@@ -142,29 +169,15 @@ export default function ApplyWizardModal({
         filename: finalFile.name,
         previewUrl,
         sizeKb: Math.max(1, Math.round(finalFile.size / 1024)),
-        aiChecking: isImage,
+        aiChecking: Boolean(isImage && aiDocConsent),
         aiCheck: null,
       },
     }));
     e.target.value = '';
 
-    if (isImage) {
-      api
-        .aiVerifyDocument(docType, finalFile)
-        .then((res) => {
-          setSlotDocs((prev) =>
-            prev[docType]
-              ? { ...prev, [docType]: { ...prev[docType], aiChecking: false, aiCheck: res } }
-              : prev
-          );
-        })
-        .catch(() => {
-          setSlotDocs((prev) =>
-            prev[docType]
-              ? { ...prev, [docType]: { ...prev[docType], aiChecking: false, aiCheck: null } }
-              : prev
-          );
-        });
+    // DPDP privacy: only call external AI vision after explicit opt-in consent
+    if (isImage && aiDocConsent) {
+      handleRunAiDocCheck(docType, finalFile);
     }
   };
 
@@ -210,25 +223,39 @@ export default function ApplyWizardModal({
     e.preventDefault();
     setSubmitting(true);
     try {
-      let order = await api.createOrder({
-        scheme_id: scheme.id,
-        citizen_name: form.citizen_name,
-        citizen_phone: form.citizen_phone,
-        state_code: scheme.state_code || currentUser?.state_code || 'UP',
-        district: form.district || null,
-        mode,
-        notes_hi: form.notes_hi || null,
-        dpdp_consent: form.dpdp_consent,
-      });
+      const resolvedState =
+        scheme.state_code === 'UP' || scheme.state_code === 'MP'
+          ? scheme.state_code
+          : currentUser?.state_code === 'MP'
+          ? 'MP'
+          : 'UP';
 
-      // Upload every attached slot doc & optionally save to user's Vault
+      let order = await api.createOrder(
+        {
+          scheme_id: scheme.id,
+          citizen_name: form.citizen_name,
+          citizen_phone: form.citizen_phone,
+          state_code: resolvedState,
+          district: form.district || null,
+          mode,
+          notes_hi: form.notes_hi || null,
+          dpdp_consent: form.dpdp_consent,
+        },
+        userToken
+      );
+
+      const authCtx = { token: userToken, orderToken: order.order_token || '' };
+
+      // Upload every attached slot doc & save to Vault once if authenticated
+      const existingVaultTypes = new Set(vaultDocs.map((v) => v.doc_type));
       for (const item of Object.values(slotDocs)) {
         if (item.fromVaultId && userToken) {
           order = await api.attachVaultDoc(order.tracking_code, item.fromVaultId, userToken);
         } else if (item.file) {
-          order = await api.uploadDocument(order.tracking_code, item.docType, item.file);
-          if (userToken) {
-            api.userUploadVaultDoc(item.docType, item.file, userToken).catch(() => {});
+          order = await api.uploadDocument(order.tracking_code, item.docType, item.file, authCtx);
+          if (userToken && !existingVaultTypes.has(item.docType)) {
+            await api.userUploadVaultDoc(item.docType, item.file, userToken).catch(() => {});
+            existingVaultTypes.add(item.docType);
           }
         }
       }
@@ -249,6 +276,7 @@ export default function ApplyWizardModal({
     if (!createdOrder) return;
     setUtrError('');
     setRazorpayBusy(true);
+    const authCtx = { token: userToken, orderToken: createdOrder.order_token || '' };
     try {
       const ok = await loadRazorpayScript();
       if (!ok || !window.Razorpay) {
@@ -258,7 +286,7 @@ export default function ApplyWizardModal({
             : 'Could not load Razorpay Checkout. Please use the UPI QR below.'
         );
       }
-      const orderData = await api.razorpayCreateOrder(createdOrder.tracking_code);
+      const orderData = await api.razorpayCreateOrder(createdOrder.tracking_code, authCtx);
       const rzp = new window.Razorpay({
         key: orderData.key_id,
         amount: orderData.amount_paise,
@@ -273,13 +301,16 @@ export default function ApplyWizardModal({
         theme: { color: '#1D4ED8' },
         handler: async (response) => {
           try {
-            const verified = await api.razorpayVerify({
-              tracking_code: createdOrder.tracking_code,
-              razorpay_order_id: response.razorpay_order_id,
-              razorpay_payment_id: response.razorpay_payment_id,
-              razorpay_signature: response.razorpay_signature,
-            });
-            setCreatedOrder(verified);
+            const verified = await api.razorpayVerify(
+              {
+                tracking_code: createdOrder.tracking_code,
+                razorpay_order_id: response.razorpay_order_id,
+                razorpay_payment_id: response.razorpay_payment_id,
+                razorpay_signature: response.razorpay_signature,
+              },
+              authCtx
+            );
+            setCreatedOrder({ ...verified, order_token: createdOrder.order_token });
             setShowAi(true);
           } catch (err) {
             setUtrError(err.message);
@@ -314,8 +345,11 @@ export default function ApplyWizardModal({
     }
     setConfirmingUtr(true);
     try {
-      const updated = await api.confirmPayment(createdOrder.tracking_code, digits);
-      setCreatedOrder(updated);
+      const updated = await api.confirmPayment(createdOrder.tracking_code, digits, {
+        token: userToken,
+        orderToken: createdOrder.order_token || '',
+      });
+      setCreatedOrder({ ...updated, order_token: createdOrder.order_token });
       setUtrInput('');
     } catch (err) {
       setUtrError(err.message);
@@ -526,7 +560,13 @@ export default function ApplyWizardModal({
                 {requiredDocs.map((docKey) => {
                   const meta = getDocLabel(docKey, lang);
                   const attached = slotDocs[docKey];
-                  const matchingVault = vaultDocs.find((v) => v.doc_type === docKey);
+                  const matchingVault = vaultDocs.find(
+                    (v) =>
+                      v.doc_type === docKey ||
+                      (docKey.startsWith('aadhaar_') && v.category === 'aadhaar_card') ||
+                      (docKey === 'previous_marksheet' && v.category === 'educational_certificate') ||
+                      (docKey === 'samagra_id' && v.category === 'ration_card')
+                  );
 
                   return (
                     <div
@@ -665,6 +705,33 @@ export default function ApplyWizardModal({
                 className="w-full rounded-xl border border-[#E2E8F0] p-3 text-base"
               />
             </div>
+
+            <label className="flex items-start gap-2.5 text-xs sm:text-sm text-[#0F172A] bg-blue-50/60 p-3 rounded-xl border border-blue-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={aiDocConsent}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  setAiDocConsent(checked);
+                  if (checked) {
+                    api
+                      .recordConsent({ purpose: 'AI_DOCUMENT_CHECK', granted: true }, userToken)
+                      .catch(() => {});
+                    Object.values(slotDocs).forEach((item) => {
+                      if (item?.file && item.file.type?.startsWith('image/') && !item.aiCheck) {
+                        handleRunAiDocCheck(item.docType, item.file);
+                      }
+                    });
+                  }
+                }}
+                className="mt-1 w-4 h-4"
+              />
+              <span>
+                {lang === 'hi'
+                  ? 'वैकल्पिक: मैं अपनी फोटो की गुणवत्ता जाँचने के लिए AI डॉक्यूमेंट चेक की सहमति देता/देती हूँ। (डिफ़ॉल्ट बंद)'
+                  : 'Optional: I consent to AI quality verification of uploaded document images. (Off by default)'}
+              </span>
+            </label>
 
             <label className="flex items-start gap-2.5 text-sm text-[#0F172A] bg-green-50 p-3.5 rounded-xl border border-green-200 cursor-pointer">
               <input
@@ -881,6 +948,7 @@ export default function ApplyWizardModal({
                 schemeId={scheme.id}
                 trackingCode={createdOrder.tracking_code}
                 profile={profileForAi}
+                userToken={userToken}
                 lang={lang}
                 t={t}
               />

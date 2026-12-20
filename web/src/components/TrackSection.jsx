@@ -13,6 +13,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { api } from '../api';
+import { loadRazorpayScript } from '../utils/razorpay';
 import AiAssistantPanel from './AiAssistantPanel';
 
 const TIMELINE_STEPS = [
@@ -32,21 +33,7 @@ const STEP_INDEX = {
   REJECTED: 0,
 };
 
-function loadRazorpayScript() {
-  return new Promise((resolve) => {
-    if (window.Razorpay) {
-      resolve(true);
-      return;
-    }
-    const script = document.createElement('script');
-    script.src = 'https://checkout.razorpay.com/v1/checkout.js';
-    script.onload = () => resolve(true);
-    script.onerror = () => resolve(false);
-    document.body.appendChild(script);
-  });
-}
-
-export default function TrackSection({ initialOrder, lang, t }) {
+export default function TrackSection({ initialOrder, userToken = '', lang, t }) {
   const [phone, setPhone] = useState(initialOrder?.citizen_phone || '');
   const [code, setCode] = useState(initialOrder?.tracking_code || '');
   const [order, setOrder] = useState(initialOrder || null);
@@ -54,7 +41,7 @@ export default function TrackSection({ initialOrder, lang, t }) {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
-  const [docType, setDocType] = useState('aadhaar_card');
+  const [docType, setDocType] = useState('aadhaar_front');
   const [uploading, setUploading] = useState(false);
 
   const [payConfig, setPayConfig] = useState(null);
@@ -106,7 +93,7 @@ export default function TrackSection({ initialOrder, lang, t }) {
     }
     setError('');
     try {
-      const list = await api.getCitizenOrders(phone);
+      const list = await api.getCitizenOrders(phone, userToken);
       setHistory(list);
     } catch (err) {
       setError(err.message);
@@ -118,6 +105,7 @@ export default function TrackSection({ initialOrder, lang, t }) {
     setPayError('');
     setPaySuccess('');
     setRazorpayBusy(true);
+    const authCtx = { token: userToken, orderToken: order.order_token || '' };
     try {
       const ok = await loadRazorpayScript();
       if (!ok || !window.Razorpay) {
@@ -127,7 +115,7 @@ export default function TrackSection({ initialOrder, lang, t }) {
             : 'Could not load Razorpay. Please use the UPI QR below.'
         );
       }
-      const orderData = await api.razorpayCreateOrder(order.tracking_code);
+      const orderData = await api.razorpayCreateOrder(order.tracking_code, authCtx);
       const rzp = new window.Razorpay({
         key: orderData.key_id,
         amount: orderData.amount_paise,
@@ -142,13 +130,16 @@ export default function TrackSection({ initialOrder, lang, t }) {
         theme: { color: '#1D4ED8' },
         handler: async (response) => {
           try {
-            const verified = await api.razorpayVerify({
-              tracking_code: order.tracking_code,
-              razorpay_order_id: response.razorpay_order_id,
-              razorpay_payment_id: response.razorpay_payment_id,
-              razorpay_signature: response.razorpay_signature,
-            });
-            setOrder(verified);
+            const verified = await api.razorpayVerify(
+              {
+                tracking_code: order.tracking_code,
+                razorpay_order_id: response.razorpay_order_id,
+                razorpay_payment_id: response.razorpay_payment_id,
+                razorpay_signature: response.razorpay_signature,
+              },
+              authCtx
+            );
+            setOrder({ ...verified, order_token: order.order_token });
             setPaySuccess(
               lang === 'hi'
                 ? 'पेमेंट ऑटो-वेरिफाई हो गया! आपका आवेदन अब आगे बढ़ गया है।'
@@ -187,8 +178,11 @@ export default function TrackSection({ initialOrder, lang, t }) {
     }
     setSubmittingUtr(true);
     try {
-      const updated = await api.confirmPayment(order.tracking_code, digits);
-      setOrder(updated);
+      const updated = await api.confirmPayment(order.tracking_code, digits, {
+        token: userToken,
+        orderToken: order.order_token || '',
+      });
+      setOrder({ ...updated, order_token: order.order_token });
       setUtrInput('');
       setPaySuccess(
         lang === 'hi'
@@ -220,8 +214,11 @@ export default function TrackSection({ initialOrder, lang, t }) {
         const safeName = rawFile.name && /\.(jpe?g|png|webp)$/i.test(rawFile.name) ? rawFile.name : `${docType}.${ext}`;
         finalFile = new File([blob], safeName, { type: blob.type || rawFile.type || 'image/jpeg' });
       }
-      const updated = await api.uploadDocument(order.tracking_code, docType, finalFile);
-      setOrder(updated);
+      const updated = await api.uploadDocument(order.tracking_code, docType, finalFile, {
+        token: userToken,
+        orderToken: order.order_token || '',
+      });
+      setOrder({ ...updated, order_token: order.order_token });
     } catch (err) {
       alert(err.message);
     } finally {
@@ -242,8 +239,11 @@ export default function TrackSection({ initialOrder, lang, t }) {
       return;
     }
     try {
-      const updated = await api.deleteDocuments(order.tracking_code);
-      setOrder(updated);
+      const updated = await api.deleteDocuments(order.tracking_code, {
+        token: userToken,
+        orderToken: order.order_token || '',
+      });
+      setOrder({ ...updated, order_token: order.order_token });
     } catch (err) {
       alert(err.message);
     }
@@ -564,6 +564,7 @@ export default function TrackSection({ initialOrder, lang, t }) {
                     state_code: order.state_code,
                     district: order.district,
                   }}
+                  userToken={userToken}
                   lang={lang}
                   t={t}
                 />
