@@ -1,0 +1,71 @@
+# Yojana Sahayak — Local / VPS Docker Compose Topology
+# Note: `browser-worker` is intentionally NOT exposed to host/public ports.
+# Only `api` can reach `http://browser-worker:8090` over the internal bridge network.
+# Do NOT commit a real `.env` file. Supply secrets via environment or `.env` (gitignored).
+
+services:
+  browser-worker:
+    build:
+      context: ./browser_worker
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    shm_size: "512m"
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT:-production}
+      BROWSER_WORKER_SECRET: ${BROWSER_WORKER_SECRET:?Set a strong random BROWSER_WORKER_SECRET (>=24 chars)}
+      BROWSER_MAX_CONCURRENT_SESSIONS: ${BROWSER_MAX_CONCURRENT_SESSIONS:-3}
+      BROWSER_SESSION_TTL_SECONDS: ${BROWSER_SESSION_TTL_SECONDS:-900}
+      BROWSER_IDLE_TIMEOUT_SECONDS: ${BROWSER_IDLE_TIMEOUT_SECONDS:-300}
+      BROWSER_NAV_TIMEOUT_MS: ${BROWSER_NAV_TIMEOUT_MS:-15000}
+      BROWSER_VIEWPORT_WIDTH: 1024
+      BROWSER_VIEWPORT_HEIGHT: 720
+    # Resource caps suitable for affordable 2 GB RAM / 2 vCPU VPS hosting
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1280M
+        reservations:
+          memory: 384M
+    networks:
+      - internal_browser_net
+    # No `ports:` mapping — strictly private!
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+  api:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      - browser-worker
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT:-production}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:5173}
+      DATABASE_URL: ${DATABASE_URL:-}
+      SUPABASE_URL: ${SUPABASE_URL:-}
+      SUPABASE_SERVICE_KEY: ${SUPABASE_SERVICE_KEY:-}
+      JWT_SECRET: ${JWT_SECRET:?Set strong JWT_SECRET (>=32 chars)}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:-}
+      ADMIN_CRON_KEY: ${ADMIN_CRON_KEY:?Set strong ADMIN_CRON_KEY}
+      DEFAULT_AGENT_PASSWORD: ${DEFAULT_AGENT_PASSWORD:?Set strong DEFAULT_AGENT_PASSWORD}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      BROWSER_WORKER_URL: http://browser-worker:8090
+      BROWSER_WORKER_SECRET: ${BROWSER_WORKER_SECRET}
+      BROWSER_SESSION_TTL_SECONDS: ${BROWSER_SESSION_TTL_SECONDS:-900}
+    deploy:
+      resources:
+        limits:
+          cpus: "0.75"
+          memory: 512M
+    networks:
+      - internal_browser_net
+
+networks:
+  internal_browser_net:
+    driver: bridge

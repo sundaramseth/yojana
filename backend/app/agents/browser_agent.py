@@ -97,8 +97,14 @@ class BrowserAutomationAgent:
                 warnings=["Using safe Guided/Manual mode (cloud browser runs only for PERMITTED_ASSISTED portals)."],
             )
 
-        if self._adapter is not None:
-            info = self._adapter.create_session(
+        active_adapter = self._adapter
+        if active_adapter is None:
+            from ..services.browser_worker_client import browser_worker_client
+            if browser_worker_client.is_configured():
+                active_adapter = browser_worker_client
+
+        if active_adapter is not None:
+            info = active_adapter.create_session(
                 session_id=session_id,
                 target_url=target_url,
                 tracking_code=tracking_code,

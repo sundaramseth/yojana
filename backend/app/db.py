@@ -417,11 +417,13 @@ def init_db() -> None:
                 )
                 """,
             )
+            from .services import browser_sessions_db as _browser_db
             from .services import vault_db as _vault_db
             from .agents import orchestrator as _orch
 
             _vault_db.init_vault_intelligence_schema(conn)
             _orch.init_agent_schema(conn)
+            _browser_db.init_browser_schema(conn)
         else:
             # Non-destructive Postgres bootstrap aligned with supabase/migrations/*.sql
             migrations_dir = os.path.join(
@@ -433,6 +435,7 @@ def init_db() -> None:
                 "0001_baseline_schema.sql",
                 "0002_document_intelligence.sql",
                 "0003_ai_agents_and_orchestration.sql",
+                "0004_cloud_browser_sessions.sql",
             ):
                 sql_path = os.path.join(migrations_dir, fname)
                 if os.path.exists(sql_path):

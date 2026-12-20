@@ -63,6 +63,12 @@ RAZORPAY_WEBHOOK_SECRET = os.getenv("RAZORPAY_WEBHOOK_SECRET", "").strip()
 VAULT_RETENTION_DAYS = int(os.getenv("VAULT_RETENTION_DAYS", "180"))
 ORDER_DOC_RETENTION_DAYS = int(os.getenv("ORDER_DOC_RETENTION_DAYS", "15"))
 
+# Phase 5: Separate isolated Playwright Cloud Browser Worker service
+BROWSER_WORKER_URL = os.getenv("BROWSER_WORKER_URL", "").strip().rstrip("/")
+BROWSER_WORKER_SECRET = os.getenv("BROWSER_WORKER_SECRET", "").strip()
+BROWSER_SESSION_TTL_SECONDS = int(os.getenv("BROWSER_SESSION_TTL_SECONDS", "900"))
+BROWSER_WORKER_TIMEOUT_SECONDS = float(os.getenv("BROWSER_WORKER_TIMEOUT_SECONDS", "30.0"))
+
 MAX_LOGIN_ATTEMPTS = int(os.getenv("MAX_LOGIN_ATTEMPTS", "5"))
 LOGIN_LOCKOUT_MINUTES = int(os.getenv("LOGIN_LOCKOUT_MINUTES", "15"))
 ENABLE_DOCS = os.getenv("ENABLE_DOCS", "true" if ENVIRONMENT != "production" else "false").strip().lower() in (

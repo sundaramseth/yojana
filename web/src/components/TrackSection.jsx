@@ -15,6 +15,7 @@ import {
 import { api } from '../api';
 import { loadRazorpayScript } from '../utils/razorpay';
 import AiAssistantPanel from './AiAssistantPanel';
+import BrowserSessionPanel from './BrowserSessionPanel';
 
 const TIMELINE_STEPS = [
   { key: 'SUBMITTED', hi: 'आवेदन प्राप्त', en: 'Submitted' },
@@ -571,6 +572,14 @@ export default function TrackSection({ initialOrder, userToken = '', lang, t }) 
               </div>
             )}
           </div>
+
+          {/* Phase 5: Website-Controlled Isolated Cloud Browser Session */}
+          <BrowserSessionPanel
+            trackingCode={order.tracking_code}
+            officialUrl={order.official_url || ''}
+            userToken={userToken}
+            lang={lang}
+          />
 
           {/* Uploaded Documents + Add + DPDP Delete */}
           <div className="bg-[#F8FAFC] p-4 rounded-xl border border-[#E2E8F0] space-y-3">

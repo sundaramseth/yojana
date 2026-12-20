@@ -352,4 +352,75 @@ export const api = {
       body: form,
     });
   },
+
+  // ================= PHASE 5: CLOUD BROWSER SESSIONS =================
+  browserListOrderSessions: (trackingCode, { token = '', orderToken = '' } = {}) =>
+    request(`/api/browser/sessions/by-order/${encodeURIComponent(trackingCode)}`, {
+      headers: authHeaders({ token, orderToken: orderToken || getStoredOrderToken(trackingCode) }),
+    }),
+
+  browserStartSession: (payload, { token = '', orderToken = '' } = {}) =>
+    request('/api/browser/sessions', {
+      method: 'POST',
+      headers: authHeaders({
+        token,
+        orderToken: orderToken || getStoredOrderToken(payload?.tracking_code),
+      }),
+      body: JSON.stringify(payload),
+    }),
+
+  browserGetSession: (sessionId, trackingCode, { token = '', orderToken = '' } = {}) =>
+    request(`/api/browser/sessions/${encodeURIComponent(sessionId)}`, {
+      headers: authHeaders({ token, orderToken: orderToken || getStoredOrderToken(trackingCode) }),
+    }),
+
+  browserNavigate: (sessionId, url, trackingCode, { token = '', orderToken = '' } = {}) =>
+    request(`/api/browser/sessions/${encodeURIComponent(sessionId)}/navigate`, {
+      method: 'POST',
+      headers: authHeaders({ token, orderToken: orderToken || getStoredOrderToken(trackingCode) }),
+      body: JSON.stringify({ url }),
+    }),
+
+  browserInspect: (sessionId, trackingCode, { token = '', orderToken = '' } = {}) =>
+    request(`/api/browser/sessions/${encodeURIComponent(sessionId)}/inspect`, {
+      headers: authHeaders({ token, orderToken: orderToken || getStoredOrderToken(trackingCode) }),
+    }),
+
+  browserScreenshotBlob: async (sessionId, trackingCode, { token = '', orderToken = '' } = {}) => {
+    const res = await fetch(`${API_BASE}/api/browser/sessions/${encodeURIComponent(sessionId)}/screenshot`, {
+      headers: authHeaders({ token, orderToken: orderToken || getStoredOrderToken(trackingCode) }),
+      cache: 'no-store',
+    });
+    if (!res.ok) {
+      throw new Error('Screenshot unavailable');
+    }
+    return res.blob();
+  },
+
+  browserFillSafe: (sessionId, fields, trackingCode, { token = '', orderToken = '' } = {}) =>
+    request(`/api/browser/sessions/${encodeURIComponent(sessionId)}/fill-safe`, {
+      method: 'POST',
+      headers: authHeaders({ token, orderToken: orderToken || getStoredOrderToken(trackingCode) }),
+      body: JSON.stringify({ fields }),
+    }),
+
+  browserSubmitUserInput: (sessionId, payload, trackingCode, { token = '', orderToken = '' } = {}) =>
+    request(`/api/browser/sessions/${encodeURIComponent(sessionId)}/user-input`, {
+      method: 'POST',
+      headers: authHeaders({ token, orderToken: orderToken || getStoredOrderToken(trackingCode) }),
+      body: JSON.stringify(payload),
+    }),
+
+  browserClickAction: (sessionId, payload, trackingCode, { token = '', orderToken = '' } = {}) =>
+    request(`/api/browser/sessions/${encodeURIComponent(sessionId)}/action`, {
+      method: 'POST',
+      headers: authHeaders({ token, orderToken: orderToken || getStoredOrderToken(trackingCode) }),
+      body: JSON.stringify(payload),
+    }),
+
+  browserCloseSession: (sessionId, trackingCode, { token = '', orderToken = '' } = {}) =>
+    request(`/api/browser/sessions/${encodeURIComponent(sessionId)}`, {
+      method: 'DELETE',
+      headers: authHeaders({ token, orderToken: orderToken || getStoredOrderToken(trackingCode) }),
+    }),
 };
