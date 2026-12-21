@@ -23,6 +23,16 @@ from typing import Any, Dict, List, Optional
 from playwright.sync_api import Browser, BrowserContext, Error as PlaywrightError, Page, Playwright, sync_playwright
 
 from . import config
+from .form_engine import (
+    ENHANCED_INSPECT_JS,
+    detect_fallback_required,
+    fill_date_field,
+    fill_text_field,
+    select_dropdown,
+    select_radio,
+    set_checkbox,
+    upload_document_file,
+)
 from .security import is_security_field, is_submit_control, mask_sensitive_value, validate_navigation_url
 
 logger = logging.getLogger("yojana.browser_worker")
@@ -141,6 +151,8 @@ class BrowserManager:
     def start(self) -> None:
         if self._started:
             return
+        if self._executor is None or getattr(self._executor, "_shutdown", False):
+            self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="pw-worker")
         self._started = True
         self._stop_reaper.clear()
         self._reaper_thread = threading.Thread(target=self._reaper_loop, daemon=True, name="pw-reaper")
@@ -150,14 +162,17 @@ class BrowserManager:
         self._stop_reaper.set()
         if self._reaper_thread and self._reaper_thread.is_alive():
             self._reaper_thread.join(timeout=3)
-        try:
-            self._run(self._shutdown_sync)
-        except Exception as exc:
-            logger.warning("Worker shutdown warning: %s", type(exc).__name__)
-        self._executor.shutdown(wait=False)
+        if self._executor is not None and not getattr(self._executor, "_shutdown", False):
+            try:
+                self._run(self._shutdown_sync)
+            except Exception as exc:
+                logger.warning("Worker shutdown warning: %s", type(exc).__name__)
+            self._executor.shutdown(wait=False)
         self._started = False
 
     def _run(self, fn, *args, **kwargs):
+        if self._executor is None or getattr(self._executor, "_shutdown", False):
+            self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="pw-worker")
         return self._executor.submit(fn, *args, **kwargs).result(timeout=35)
 
     def _reaper_loop(self) -> None:
@@ -296,12 +311,14 @@ class BrowserManager:
 
     def _inspect_page_sync(self, s: SessionRecord) -> Dict[str, Any]:
         assert s.page is not None
-        raw = s.page.evaluate(_INSPECT_JS)
+        raw = s.page.evaluate(ENHANCED_INSPECT_JS)
         fields_out: List[Dict[str, Any]] = []
         has_otp = False
         has_captcha = False
         has_password = False
         has_submit = False
+
+        fallback_reason = detect_fallback_required(raw.get("title", ""), raw.get("visible_text_preview", ""))
 
         for f in raw.get("fields", []):
             fid = f.get("field_id", "")
@@ -309,6 +326,7 @@ class BrowserManager:
             label = f.get("label", "")
             itype = f.get("input_type", "text")
             tag = f.get("tag", "input")
+            ctrl = f.get("control_type", itype)
             sec = is_security_field(fid, name, label, itype)
             sub = is_submit_control(fid, name, label, itype, tag)
             blob = f"{fid} {name} {label}".lower()
@@ -327,6 +345,7 @@ class BrowserManager:
                 "selector": f.get("selector", ""),
                 "tag": tag,
                 "input_type": itype,
+                "control_type": ctrl,
                 "name": name,
                 "label": label,
                 "placeholder": f.get("placeholder", ""),
@@ -334,6 +353,11 @@ class BrowserManager:
                 "disabled": bool(f.get("disabled")),
                 "value_masked": mask_sensitive_value(f.get("value", ""), fid, label, itype),
                 "has_value": bool(f.get("value")),
+                "checked": bool(f.get("checked", False)),
+                "file_names": f.get("file_names", []),
+                "accept": f.get("accept", ""),
+                "validation_message": f.get("validation_message", ""),
+                "is_invalid": bool(f.get("is_invalid", False)),
                 "is_security_field": sec,
                 "is_submit_control": sub,
                 "options": f.get("options", []),
@@ -341,7 +365,10 @@ class BrowserManager:
 
         pending_action: Optional[str] = None
         new_status = "ACTIVE"
-        if has_otp:
+        if fallback_reason:
+            pending_action = "MANUAL_FALLBACK"
+            new_status = "AWAITING_USER_ACTION"
+        elif has_otp:
             pending_action = "OTP"
             new_status = "PAUSED_FOR_OTP"
         elif has_captcha:
@@ -366,8 +393,12 @@ class BrowserManager:
             "url": s.current_url,
             "title": s.last_title,
             "pending_action": pending_action,
+            "fallback_required": bool(fallback_reason),
+            "fallback_reason": fallback_reason,
             "visible_text_preview": raw.get("visible_text_preview", ""),
             "fields": fields_out,
+            "validation_messages": raw.get("validation_messages", []),
+            "step_info": raw.get("step_info", {}),
             "requires_user_action": {
                 "otp": has_otp,
                 "captcha": has_captcha,
@@ -667,6 +698,166 @@ class BrowserManager:
                 raise WorkerError(f"Click action failed: {str(exc)[:140]}", status_code=400, code="CLICK_FAILED")
 
         return self._run(_click)
+
+    def autofill_typed_fields(self, session_id: str, fields: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """Fill typed controls (text/textarea/select/radio/checkbox/date) and verify every field after filling."""
+        def _auto():
+            s = self._get_live_session(session_id)
+            assert s.page is not None
+            snap = self._inspect_page_sync(s)
+            if snap.get("fallback_required"):
+                return {
+                    "fallback_required": True,
+                    "fallback_reason": snap.get("fallback_reason"),
+                    "results": [],
+                    "snapshot": snap,
+                }
+
+            by_sel = {f["selector"]: f for f in snap["fields"]}
+            by_id = {f["field_id"]: f for f in snap["fields"]}
+            results: List[Dict[str, Any]] = []
+
+            for item in fields[:60]:
+                target_sel = str(item.get("selector") or "").strip()
+                target_id = str(item.get("field_id") or "").strip()
+                val = item.get("value")
+                meta = by_sel.get(target_sel) or by_id.get(target_id)
+                if not meta:
+                    results.append({
+                        "field_id": target_id or target_sel,
+                        "selector": target_sel,
+                        "verified": False,
+                        "status": "NOT_FOUND",
+                        "error": "Field not found on current step.",
+                    })
+                    continue
+                if meta["is_security_field"] or meta["is_submit_control"]:
+                    results.append({
+                        "field_id": meta["field_id"],
+                        "selector": meta["selector"],
+                        "control_type": meta.get("control_type", meta["input_type"]),
+                        "verified": False,
+                        "status": "SKIPPED_SECURITY",
+                    })
+                    continue
+                ctrl = item.get("control_type") or meta.get("control_type") or meta["input_type"]
+                sel = meta["selector"]
+                try:
+                    if ctrl == "select":
+                        res = select_dropdown(s.page, sel, str(val), config.ACTION_TIMEOUT_MS)
+                    elif ctrl == "radio":
+                        res = select_radio(s.page, sel, str(val), config.ACTION_TIMEOUT_MS)
+                    elif ctrl == "checkbox":
+                        desired = val if isinstance(val, bool) else str(val).lower() in ("1", "true", "yes", "checked")
+                        res = set_checkbox(s.page, sel, desired, config.ACTION_TIMEOUT_MS)
+                    elif ctrl == "date":
+                        res = fill_date_field(s.page, sel, str(val), config.ACTION_TIMEOUT_MS)
+                    elif ctrl == "file":
+                        results.append({
+                            "field_id": meta["field_id"],
+                            "selector": sel,
+                            "control_type": "file",
+                            "verified": False,
+                            "status": "USE_UPLOAD_ENDPOINT",
+                        })
+                        continue
+                    else:
+                        res = fill_text_field(s.page, sel, str(val), config.ACTION_TIMEOUT_MS)
+                    s.action_count += 1
+                    results.append({
+                        "field_id": meta["field_id"],
+                        "selector": sel,
+                        "control_type": ctrl,
+                        **res,
+                    })
+                except PlaywrightError as exc:
+                    results.append({
+                        "field_id": meta["field_id"],
+                        "selector": sel,
+                        "control_type": ctrl,
+                        "verified": False,
+                        "status": "ERROR",
+                        "error": str(exc)[:140],
+                    })
+
+            new_snap = self._inspect_page_sync(s)
+            return {
+                "fallback_required": new_snap.get("fallback_required", False),
+                "fallback_reason": new_snap.get("fallback_reason"),
+                "results": results,
+                "verified_count": sum(1 for r in results if r.get("verified")),
+                "failed_count": sum(1 for r in results if r.get("status") in ("ERROR", "MISMATCH", "NOT_FOUND")),
+                "skipped_security_count": sum(1 for r in results if r.get("status") == "SKIPPED_SECURITY"),
+                "snapshot": new_snap,
+            }
+
+        return self._run(_auto)
+
+    def upload_file(
+        self,
+        session_id: str,
+        *,
+        selector: str,
+        filename: str,
+        content_base64: str,
+    ) -> Dict[str, Any]:
+        """Upload a validated document into a portal file input and purge temp file immediately."""
+        def _up():
+            s = self._get_live_session(session_id)
+            assert s.page is not None
+            try:
+                res = upload_document_file(
+                    s.page,
+                    selector,
+                    filename=filename,
+                    content_base64=content_base64,
+                    timeout_ms=config.ACTION_TIMEOUT_MS,
+                )
+                s.action_count += 1
+                s.last_activity_at = time.time()
+                return {**res, "snapshot": self._inspect_page_sync(s)}
+            except PlaywrightError as exc:
+                raise WorkerError(f"File upload failed: {str(exc)[:140]}", status_code=400, code="UPLOAD_FAILED")
+
+        return self._run(_up)
+
+    def navigate_step(self, session_id: str, direction: str = "next", selector: Optional[str] = None) -> Dict[str, Any]:
+        """Navigate multi-step form (next/prev). Strictly refuses final submit buttons."""
+        def _step():
+            s = self._get_live_session(session_id)
+            assert s.page is not None
+            snap = self._inspect_page_sync(s)
+            if snap.get("fallback_required"):
+                raise WorkerError(snap.get("fallback_reason") or "Portal blocked automation.", status_code=403, code="FALLBACK_REQUIRED")
+
+            target_sel = selector
+            if not target_sel:
+                step_info = snap.get("step_info") or {}
+                candidates = step_info.get("next_buttons" if direction == "next" else "prev_buttons") or []
+                if not candidates:
+                    raise WorkerError(f"No '{direction}' navigation button found on this page.", status_code=404, code="STEP_BUTTON_NOT_FOUND")
+                target_sel = candidates[0]["selector"]
+
+            meta = next((f for f in snap["fields"] if f["selector"] == target_sel or f["field_id"] == target_sel), None)
+            if meta and meta.get("is_submit_control"):
+                raise WorkerError(
+                    "Refusing to click final submit button via step navigation. Explicit user approval is required.",
+                    status_code=400,
+                    code="APPROVAL_REQUIRED",
+                )
+            try:
+                s.page.locator(target_sel).first.click(timeout=config.ACTION_TIMEOUT_MS)
+                try:
+                    s.page.wait_for_load_state("domcontentloaded", timeout=min(5000, config.NAV_TIMEOUT_MS))
+                except PlaywrightError:
+                    pass
+                s.action_count += 1
+                s.last_activity_at = time.time()
+                return {"ok": True, "direction": direction, "snapshot": self._inspect_page_sync(s)}
+            except PlaywrightError as exc:
+                raise WorkerError(f"Step navigation failed: {str(exc)[:140]}", status_code=400, code="STEP_FAILED")
+
+        return self._run(_step)
 
     def close_session(self, session_id: str) -> Dict[str, Any]:
         res = self._run(self._close_session_sync, session_id, "CLOSED")

@@ -423,4 +423,58 @@ export const api = {
       method: 'DELETE',
       headers: authHeaders({ token, orderToken: orderToken || getStoredOrderToken(trackingCode) }),
     }),
+
+  // ================= PHASE 6: FORM AUTOMATION & 3-WAY REVIEW =================
+  automationListPortals: () => request('/api/automation/portals'),
+
+  automationAnalyzeAndMap: (sessionId, trackingCode, { token = '', orderToken = '', portalId = '' } = {}) =>
+    request(`/api/automation/sessions/${encodeURIComponent(sessionId)}/analyze-and-map`, {
+      method: 'POST',
+      headers: authHeaders({ token, orderToken: orderToken || getStoredOrderToken(trackingCode) }),
+      body: JSON.stringify(portalId ? { portal_id: portalId } : {}),
+    }),
+
+  automationAutofill: (
+    sessionId,
+    trackingCode,
+    { token = '', orderToken = '', portalId = '', includeFileUploads = true } = {}
+  ) =>
+    request(`/api/automation/sessions/${encodeURIComponent(sessionId)}/autofill`, {
+      method: 'POST',
+      headers: authHeaders({ token, orderToken: orderToken || getStoredOrderToken(trackingCode) }),
+      body: JSON.stringify({
+        ...(portalId ? { portal_id: portalId } : {}),
+        include_file_uploads: Boolean(includeFileUploads),
+      }),
+    }),
+
+  automationStep: (sessionId, direction, trackingCode, { token = '', orderToken = '' } = {}) =>
+    request(`/api/automation/sessions/${encodeURIComponent(sessionId)}/step`, {
+      method: 'POST',
+      headers: authHeaders({ token, orderToken: orderToken || getStoredOrderToken(trackingCode) }),
+      body: JSON.stringify({ direction }),
+    }),
+
+  automationVerify: (sessionId, trackingCode, { token = '', orderToken = '', portalId = '' } = {}) =>
+    request(`/api/automation/sessions/${encodeURIComponent(sessionId)}/verify`, {
+      method: 'POST',
+      headers: authHeaders({ token, orderToken: orderToken || getStoredOrderToken(trackingCode) }),
+      body: JSON.stringify(portalId ? { portal_id: portalId } : {}),
+    }),
+
+  automationApproveReview: (
+    sessionId,
+    reviewSnapshotHash,
+    statementAccepted,
+    trackingCode,
+    { token = '', orderToken = '' } = {}
+  ) =>
+    request(`/api/automation/sessions/${encodeURIComponent(sessionId)}/approve-review`, {
+      method: 'POST',
+      headers: authHeaders({ token, orderToken: orderToken || getStoredOrderToken(trackingCode) }),
+      body: JSON.stringify({
+        review_snapshot_hash: reviewSnapshotHash,
+        statement_accepted: Boolean(statementAccepted),
+      }),
+    }),
 };

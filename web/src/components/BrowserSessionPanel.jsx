@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
   ExternalLink,
+  FileCheck2,
   Globe,
   KeyRound,
   Lock,
@@ -10,8 +11,10 @@ import {
   RefreshCw,
   ShieldAlert,
   Square,
+  Wand2,
 } from 'lucide-react';
 import { api } from '../api';
+import ApplicationReviewModal from './ApplicationReviewModal';
 
 const STATUS_BADGES = {
   ACTIVE: { cls: 'bg-green-100 text-green-900 border-green-300', en: 'Active', hi: 'सक्रिय' },
@@ -36,6 +39,7 @@ export default function BrowserSessionPanel({ trackingCode, officialUrl = '', us
   // User takeover inputs (never persisted to localStorage!)
   const [inputValues, setInputValues] = useState({});
   const [submitApproval, setSubmitApproval] = useState(false);
+  const [reviewData, setReviewData] = useState(null);
   const blobUrlRef = useRef('');
 
   const replaceScreenshotUrl = useCallback((blob) => {
@@ -298,6 +302,81 @@ export default function BrowserSessionPanel({ trackingCode, officialUrl = '', us
             <button
               type="button"
               disabled={loading}
+              onClick={async () => {
+                setLoading(true);
+                setError('');
+                setNotice('');
+                try {
+                  const res = await api.automationAutofill(session.session_id, trackingCode, { token: userToken });
+                  if (res.snapshot) setSnapshot(res.snapshot);
+                  if (res.fallback_required) {
+                    setError(res.fallback_reason || 'Portal blocked automation — switching to Guided Manual mode.');
+                  } else {
+                    setNotice(
+                      lang === 'hi'
+                        ? `सत्यापित ऑटो-फ़िल पूरा: ${res.verified_count || 0} फ़ील्ड भरे गए।`
+                        : `Verified autofill: ${res.verified_count || 0} field(s) filled & verified.`
+                    );
+                  }
+                  const png = await api.browserScreenshotBlob(session.session_id, trackingCode, { token: userToken }).catch(() => null);
+                  if (png) replaceScreenshotUrl(png);
+                } catch (e) {
+                  setError(e.message || 'Autofill failed.');
+                } finally {
+                  setLoading(false);
+                }
+              }}
+              className="inline-flex items-center gap-1.5 bg-[#15803D] hover:bg-green-800 text-white font-bold px-4 min-h-[40px] rounded-xl text-xs"
+            >
+              <Wand2 className="w-4 h-4" />
+              {lang === 'hi' ? 'ऑटो-फ़िल करें' : 'Auto-Fill Verified'}
+            </button>
+            <button
+              type="button"
+              disabled={loading}
+              onClick={async () => {
+                setLoading(true);
+                setError('');
+                try {
+                  const ver = await api.automationVerify(session.session_id, trackingCode, { token: userToken });
+                  setReviewData(ver);
+                } catch (e) {
+                  setError(e.message || 'Verification failed.');
+                } finally {
+                  setLoading(false);
+                }
+              }}
+              className="inline-flex items-center gap-1.5 bg-[#EA580C] hover:bg-orange-700 text-white font-bold px-4 min-h-[40px] rounded-xl text-xs"
+            >
+              <FileCheck2 className="w-4 h-4" />
+              {lang === 'hi' ? '3-तरफ़ा समीक्षा' : 'Review & Approve'}
+            </button>
+            {snapshot?.step_info?.next_buttons?.length > 0 && (
+              <button
+                type="button"
+                disabled={loading}
+                onClick={async () => {
+                  setLoading(true);
+                  setError('');
+                  try {
+                    const res = await api.automationStep(session.session_id, 'next', trackingCode, { token: userToken });
+                    if (res.snapshot) setSnapshot(res.snapshot);
+                    const png = await api.browserScreenshotBlob(session.session_id, trackingCode, { token: userToken }).catch(() => null);
+                    if (png) replaceScreenshotUrl(png);
+                  } catch (e) {
+                    setError(e.message || 'Could not move to next step.');
+                  } finally {
+                    setLoading(false);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 bg-slate-800 hover:bg-slate-900 text-white font-bold px-3.5 min-h-[40px] rounded-xl text-xs"
+              >
+                {lang === 'hi' ? 'अगला चरण →' : 'Next Step →'}
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={loading}
               onClick={() => fetchVisualState(session.session_id)}
               className="inline-flex items-center gap-1.5 bg-[#1D4ED8] hover:bg-blue-800 text-white font-bold px-4 min-h-[40px] rounded-xl text-xs"
             >
@@ -469,6 +548,25 @@ export default function BrowserSessionPanel({ trackingCode, officialUrl = '', us
             </div>
           )}
         </div>
+      )}
+      {reviewData && session && (
+        <ApplicationReviewModal
+          verification={reviewData}
+          sessionId={session.session_id}
+          trackingCode={trackingCode}
+          userToken={userToken}
+          lang={lang}
+          onClose={() => setReviewData(null)}
+          onApproved={(res) => {
+            if (res?.session) setSession(res.session);
+            setReviewData(null);
+            setNotice(
+              lang === 'hi'
+                ? 'आपकी स्पष्ट समीक्षा स्वीकृति दर्ज हो गई है। अंतिम सबमिट करने के लिए कृपया नीचे स्वयं सबमिट बटन दबाएँ।'
+                : 'Review approval recorded. Final submission still requires your explicit click below.'
+            );
+          }}
+        />
       )}
     </div>
   );

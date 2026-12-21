@@ -85,6 +85,28 @@ class ClickRequest(BaseModel):
     explicit_user_approval: bool = False
 
 
+class TypedAutofillItem(BaseModel):
+    field_id: str = ""
+    selector: str = ""
+    control_type: Optional[str] = None
+    value: object
+
+
+class TypedAutofillRequest(BaseModel):
+    fields: List[TypedAutofillItem] = Field(default_factory=list, max_length=60)
+
+
+class UploadFileRequest(BaseModel):
+    selector: str = Field(..., min_length=1, max_length=200)
+    filename: str = Field(..., min_length=1, max_length=120)
+    content_base64: str = Field(..., min_length=4, max_length=8_000_000)
+
+
+class StepRequest(BaseModel):
+    direction: Literal["next", "prev"] = "next"
+    selector: Optional[str] = Field(default=None, max_length=200)
+
+
 @app.get("/health", dependencies=[Depends(require_worker_secret)])
 def worker_health() -> Dict:
     return browser_manager.health()
@@ -128,6 +150,30 @@ def session_screenshot(session_id: str) -> Response:
 @app.post("/sessions/{session_id}/fill-safe", dependencies=[Depends(require_worker_secret)])
 def session_fill_safe(session_id: str, payload: FillSafeRequest) -> Dict:
     return browser_manager.fill_safe_fields(session_id, [f.model_dump() for f in payload.fields])
+
+
+@app.post("/sessions/{session_id}/autofill", dependencies=[Depends(require_worker_secret)])
+def session_autofill(session_id: str, payload: TypedAutofillRequest) -> Dict:
+    return browser_manager.autofill_typed_fields(session_id, [f.model_dump() for f in payload.fields])
+
+
+@app.post("/sessions/{session_id}/upload-file", dependencies=[Depends(require_worker_secret)])
+def session_upload_file(session_id: str, payload: UploadFileRequest) -> Dict:
+    return browser_manager.upload_file(
+        session_id,
+        selector=payload.selector,
+        filename=payload.filename,
+        content_base64=payload.content_base64,
+    )
+
+
+@app.post("/sessions/{session_id}/step", dependencies=[Depends(require_worker_secret)])
+def session_step(session_id: str, payload: StepRequest) -> Dict:
+    return browser_manager.navigate_step(
+        session_id,
+        direction=payload.direction,
+        selector=payload.selector,
+    )
 
 
 @app.post("/sessions/{session_id}/user-input", dependencies=[Depends(require_worker_secret)])

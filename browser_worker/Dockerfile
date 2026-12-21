@@ -27,7 +27,7 @@ RUN pip install --no-cache-dir -r requirements.txt \
 RUN groupadd --system worker && useradd --system --gid worker --create-home worker \
     && chown -R worker:worker /worker /ms-playwright
 
-COPY __init__.py config.py security.py manager.py server.py ./browser_worker/
+COPY __init__.py config.py security.py form_engine.py manager.py server.py ./browser_worker/
 
 USER worker
 

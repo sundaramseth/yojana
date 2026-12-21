@@ -137,6 +137,22 @@ class BrowserWorkerClient:
     def fill_safe(self, session_id: str, fields: List[Dict[str, str]]) -> Dict[str, Any]:
         return self._request_json("POST", f"/sessions/{session_id}/fill-safe", {"fields": fields})
 
+    def autofill(self, session_id: str, fields: List[Dict[str, Any]]) -> Dict[str, Any]:
+        return self._request_json("POST", f"/sessions/{session_id}/autofill", {"fields": fields})
+
+    def upload_file(self, session_id: str, *, selector: str, filename: str, content_base64: str) -> Dict[str, Any]:
+        return self._request_json(
+            "POST",
+            f"/sessions/{session_id}/upload-file",
+            {"selector": selector, "filename": filename, "content_base64": content_base64},
+        )
+
+    def step(self, session_id: str, *, direction: str = "next", selector: Optional[str] = None) -> Dict[str, Any]:
+        payload: Dict[str, Any] = {"direction": direction}
+        if selector:
+            payload["selector"] = selector
+        return self._request_json("POST", f"/sessions/{session_id}/step", payload)
+
     def submit_user_input(
         self,
         session_id: str,
