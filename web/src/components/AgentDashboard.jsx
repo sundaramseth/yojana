@@ -258,9 +258,16 @@ export default function AgentDashboard({ lang, t }) {
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-mono text-xs font-bold text-[#1D4ED8]">{o.tracking_code}</span>
-                  <span className="text-xs font-semibold px-2 py-0.5 rounded bg-slate-100 text-[#0F172A]">
-                    {o.payment_status}
-                  </span>
+                  <div className="flex items-center gap-1.5">
+                    {o.workflow_status && (
+                      <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-blue-50 text-[#1D4ED8] border border-blue-200">
+                        {o.workflow_status}
+                      </span>
+                    )}
+                    <span className="text-xs font-semibold px-2 py-0.5 rounded bg-slate-100 text-[#0F172A]">
+                      {o.payment_status}
+                    </span>
+                  </div>
                 </div>
                 <div className="font-bold text-sm text-[#0F172A] mt-1">{o.scheme_name_hi}</div>
                 <div className="text-xs text-[#475569] mt-0.5">

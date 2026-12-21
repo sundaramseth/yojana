@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Check,
   CheckCircle2,
+  Copy,
   ExternalLink,
   FileCheck2,
   Globe,
@@ -27,7 +29,14 @@ const STATUS_BADGES = {
   ERROR: { cls: 'bg-rose-50 text-rose-800 border-rose-300', en: 'Error', hi: 'त्रुटि' },
 };
 
-export default function BrowserSessionPanel({ trackingCode, officialUrl = '', userToken = '', lang = 'hi' }) {
+export default function BrowserSessionPanel({
+  trackingCode,
+  officialUrl = '',
+  guidedSteps = [],
+  citizenProfile = null,
+  userToken = '',
+  lang = 'hi',
+}) {
   const [session, setSession] = useState(null);
   const [snapshot, setSnapshot] = useState(null);
   const [screenshotUrl, setScreenshotUrl] = useState('');
@@ -35,12 +44,25 @@ export default function BrowserSessionPanel({ trackingCode, officialUrl = '', us
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [workerConfigured, setWorkerConfigured] = useState(true);
+  const [apiGuidedSteps, setApiGuidedSteps] = useState([]);
+  const [copiedKey, setCopiedKey] = useState('');
 
   // User takeover inputs (never persisted to localStorage!)
   const [inputValues, setInputValues] = useState({});
   const [submitApproval, setSubmitApproval] = useState(false);
   const [reviewData, setReviewData] = useState(null);
   const blobUrlRef = useRef('');
+
+  const handleCopy = async (key, val) => {
+    if (!val) return;
+    try {
+      await navigator.clipboard.writeText(String(val));
+      setCopiedKey(key);
+      setTimeout(() => setCopiedKey(''), 1500);
+    } catch {
+      // Clipboard API may be blocked in insecure contexts
+    }
+  };
 
   const replaceScreenshotUrl = useCallback((blob) => {
     if (blobUrlRef.current) {
@@ -110,6 +132,9 @@ export default function BrowserSessionPanel({ trackingCode, officialUrl = '', us
       );
       setSession(res.session);
       setSnapshot(res.snapshot || null);
+      if (Array.isArray(res.guided_steps) && res.guided_steps.length > 0) {
+        setApiGuidedSteps(res.guided_steps);
+      }
       setSubmitApproval(false);
       setInputValues({});
       if (res.worker_used && res.session?.session_id) {
@@ -119,6 +144,11 @@ export default function BrowserSessionPanel({ trackingCode, officialUrl = '', us
         if (blob) replaceScreenshotUrl(blob);
       } else {
         replaceScreenshotUrl(null);
+        setNotice(
+          lang === 'hi'
+            ? 'गाइडेड/मैनुअल मोड तैयार है — नीचे दिए गए चरण और 1-क्लिक Copy बटन उपयोग करें।'
+            : 'Guided/Manual mode is ready — use the checklist and 1-click Copy fields below.'
+        );
       }
     } catch (e) {
       setError(e.message || 'Failed to start cloud browser session.');
@@ -276,13 +306,24 @@ export default function BrowserSessionPanel({ trackingCode, officialUrl = '', us
           <>
             <button
               type="button"
-              disabled={loading}
+              disabled={loading || !workerConfigured}
+              title={
+                !workerConfigured
+                  ? lang === 'hi'
+                    ? 'लाइव क्लाउड ब्राउज़र वर्कर अभी इस सर्वर पर कॉन्फ़िगर नहीं है'
+                    : 'Cloud browser worker is not deployed on this API server'
+                  : undefined
+              }
               onClick={() => handleStart('CLOUD_ASSISTED')}
-              className="inline-flex items-center gap-1.5 bg-[#1D4ED8] hover:bg-blue-800 disabled:opacity-60 text-white font-bold px-4 min-h-[42px] rounded-xl text-xs"
+              className="inline-flex items-center gap-1.5 bg-[#1D4ED8] hover:bg-blue-800 disabled:bg-slate-300 disabled:text-slate-600 disabled:cursor-not-allowed text-white font-bold px-4 min-h-[42px] rounded-xl text-xs"
             >
               <Play className="w-4 h-4" />
               {loading
                 ? '...'
+                : !workerConfigured
+                ? lang === 'hi'
+                  ? 'क्लाउड ब्राउज़र (वर्कर ऑफ़लाइन)'
+                  : 'Cloud Browser (Worker Offline)'
                 : lang === 'hi'
                 ? 'क्लाउड ब्राउज़र शुरू करें'
                 : 'Start Cloud Browser'}
@@ -291,10 +332,10 @@ export default function BrowserSessionPanel({ trackingCode, officialUrl = '', us
               type="button"
               disabled={loading}
               onClick={() => handleStart('GUIDED_MANUAL')}
-              className="inline-flex items-center gap-1.5 bg-slate-100 hover:bg-slate-200 text-[#0F172A] font-semibold px-4 min-h-[42px] rounded-xl text-xs border border-[#E2E8F0]"
+              className="inline-flex items-center gap-1.5 bg-[#15803D] hover:bg-green-800 text-white font-bold px-4 min-h-[42px] rounded-xl text-xs"
             >
               <Globe className="w-4 h-4" />
-              {lang === 'hi' ? 'गाइडेड/मैनुअल मोड' : 'Guided / Manual Mode'}
+              {lang === 'hi' ? 'गाइडेड/मैनुअल मोड खोलें' : 'Start Guided / Manual Mode'}
             </button>
           </>
         ) : (
@@ -396,33 +437,86 @@ export default function BrowserSessionPanel({ trackingCode, officialUrl = '', us
         )}
       </div>
 
-      {/* Guided Manual Fallback Banner */}
-      {(!workerConfigured || session?.execution_mode === 'GUIDED_MANUAL') && (
-        <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-950 space-y-2">
-          <div className="font-bold">
-            {lang === 'hi'
-              ? 'गाइडेड/मैनुअल मोड सक्रिय है'
-              : 'Guided / Manual Mode Active'}
+      {/* Guided Manual Fallback & Step-by-Step Assistant */}
+      {(!workerConfigured || session?.execution_mode === 'GUIDED_MANUAL') && (() => {
+        const activeSteps =
+          (apiGuidedSteps && apiGuidedSteps.length > 0 ? apiGuidedSteps : guidedSteps) || [];
+        const portalLink = officialUrl || session?.current_url || '';
+        const copyItems = citizenProfile
+          ? [
+              { key: 'name', label: lang === 'hi' ? 'आवेदक का नाम' : 'Full Name', val: citizenProfile.name },
+              { key: 'phone', label: lang === 'hi' ? 'मोबाइल नंबर' : 'Mobile', val: citizenProfile.phone },
+              { key: 'district', label: lang === 'hi' ? 'जिला' : 'District', val: citizenProfile.district },
+              { key: 'state', label: lang === 'hi' ? 'राज्य' : 'State', val: citizenProfile.state_code },
+            ].filter((x) => x.val)
+          : [];
+        return (
+          <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-950 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="font-bold text-sm">
+                {lang === 'hi' ? 'गाइडेड / मैनुअल मोड सक्रिय है' : 'Guided / Manual Mode Active'}
+              </div>
+              {portalLink && (
+                <a
+                  href={portalLink}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1.5 bg-[#1D4ED8] hover:bg-blue-800 text-white font-bold px-3.5 min-h-[36px] rounded-xl text-xs"
+                >
+                  {lang === 'hi' ? 'आधिकारिक पोर्टल खोलें' : 'Open Official Portal'}
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+              )}
+            </div>
+
+            {!workerConfigured && (
+              <p className="text-[11px] text-amber-900/90">
+                {lang === 'hi'
+                  ? 'नोट: लाइव क्लाउड ब्राउज़र के लिए अलग browser_worker कंटेनर (1–2 GB RAM, BROWSER_WORKER_URL + BROWSER_WORKER_SECRET) आवश्यक है। तब तक आप नीचे दिए गए गाइडेड स्टेप्स और 1-क्लिक Copy बटन से सुरक्षित रूप से आवेदन पूरा कर सकते हैं।'
+                  : 'Note: Live Cloud Browser requires a separate browser_worker container (1–2 GB RAM, BROWSER_WORKER_URL + BROWSER_WORKER_SECRET). Meanwhile, complete your application safely using the guided steps and 1-click Copy fields below.'}
+              </p>
+            )}
+
+            {copyItems.length > 0 && (
+              <div className="grid sm:grid-cols-2 gap-2">
+                {copyItems.map((item) => (
+                  <div
+                    key={item.key}
+                    className="flex items-center justify-between bg-white px-3 py-2 rounded-lg border border-amber-200"
+                  >
+                    <div className="truncate pr-2">
+                      <div className="text-[10px] text-[#475569]">{item.label}</div>
+                      <div className="font-semibold text-[#0F172A] truncate">{item.val}</div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleCopy(item.key, item.val)}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-blue-50 text-[#1D4ED8] font-bold hover:bg-blue-100 shrink-0"
+                    >
+                      {copiedKey === item.key ? <Check className="w-3.5 h-3.5 text-[#15803D]" /> : <Copy className="w-3.5 h-3.5" />}
+                      {copiedKey === item.key ? (lang === 'hi' ? 'कॉपी' : 'Copied') : 'Copy'}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {activeSteps.length > 0 ? (
+              <ol className="list-decimal list-inside space-y-1 bg-white/80 border border-amber-200 rounded-lg p-3 text-[#0F172A]">
+                {activeSteps.map((st, idx) => (
+                  <li key={idx} className="leading-relaxed">{st}</li>
+                ))}
+              </ol>
+            ) : (
+              <ol className="list-decimal list-inside space-y-1 bg-white/80 border border-amber-200 rounded-lg p-3 text-[#0F172A]">
+                <li>{lang === 'hi' ? 'ऊपर "आधिकारिक पोर्टल खोलें" बटन से .gov.in साइट खोलें।' : 'Open the official .gov.in portal using the button above.'}</li>
+                <li>{lang === 'hi' ? 'अपनी सत्यापित जानकारी Copy बटन से फॉर्म में भरें।' : 'Paste your verified profile details into the portal form.'}</li>
+                <li>{lang === 'hi' ? 'CAPTCHA व आधार OTP स्वयं भरें, समीक्षा कर अंतिम Submit करें और रसीद सुरक्षित रखें।' : 'Complete CAPTCHA/OTP yourself, review before submitting, and save your receipt.'}</li>
+              </ol>
+            )}
           </div>
-          <p>
-            {session?.last_error ||
-              (lang === 'hi'
-                ? 'यदि इस पोर्टल पर क्लाउड ब्राउज़र उपलब्ध नहीं है या ऑटोमेशन की अनुमति नहीं है, तो आप सीधे आधिकारिक .gov.in पोर्टल पर फॉर्म भर सकते हैं।'
-                : 'When a portal restricts automation or the cloud worker is offline, complete your application directly on the official .gov.in portal.')}
-          </p>
-          {(officialUrl || session?.current_url) && (
-            <a
-              href={officialUrl || session?.current_url}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-1 font-bold text-[#1D4ED8] hover:underline"
-            >
-              {lang === 'hi' ? 'आधिकारिक पोर्टल खोलें' : 'Open Official Portal'}
-              <ExternalLink className="w-3.5 h-3.5" />
-            </a>
-          )}
-        </div>
-      )}
+        );
+      })()}
 
       {/* Live Cloud Browser Screen & Interactive Controls */}
       {isLive && (

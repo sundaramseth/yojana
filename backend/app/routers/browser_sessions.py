@@ -143,7 +143,13 @@ def start_browser_session(
             pending_action="MANUAL_PORTAL_SUBMISSION",
             last_error="Portal policy disallows automated browser access." if policy == "BLOCKED" else None,
         )
-        return {"session": rec, "snapshot": None, "worker_used": False}
+        return {
+            "session": rec,
+            "snapshot": None,
+            "worker_used": False,
+            "official_url": target_url,
+            "guided_steps": scheme.get("self_fill_steps_hi") or [],
+        }
 
     if not browser_worker_client.is_configured():
         rec = browser_sessions_db.create_session_record(
@@ -160,7 +166,13 @@ def start_browser_session(
             pending_action="MANUAL_PORTAL_SUBMISSION",
             last_error="Cloud browser worker is not configured on this server; using Guided/Manual mode.",
         )
-        return {"session": rec, "snapshot": None, "worker_used": False}
+        return {
+            "session": rec,
+            "snapshot": None,
+            "worker_used": False,
+            "official_url": target_url,
+            "guided_steps": scheme.get("self_fill_steps_hi") or [],
+        }
 
     try:
         worker_res = browser_worker_client.start_session(

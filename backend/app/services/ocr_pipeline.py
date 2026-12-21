@@ -6,8 +6,10 @@ once structured fields are extracted.
 """
 
 import io
+import os
+import shutil
 from dataclasses import dataclass, field
-from typing import List, Protocol
+from typing import Any, Dict, List, Optional, Protocol
 
 from ..logging_config import get_logger
 from .doc_catalog import is_ocr_supported
@@ -31,6 +33,43 @@ try:
     from pypdf import PdfReader
 except ImportError:
     PdfReader = None
+
+
+def _resolve_tesseract_cmd() -> Optional[str]:
+    """Locate Tesseract binary across PATH and standard Linux/container locations."""
+    if pytesseract is None:
+        return None
+    candidates = [
+        os.getenv("TESSERACT_CMD", "").strip(),
+        shutil.which("tesseract") or "",
+        "/usr/bin/tesseract",
+        "/usr/local/bin/tesseract",
+    ]
+    for path in candidates:
+        if path and os.path.isfile(path) and os.access(path, os.X_OK):
+            pytesseract.pytesseract.tesseract_cmd = path
+            return path
+    return None
+
+
+def get_ocr_status() -> Dict[str, Any]:
+    """Non-secret runtime diagnostic for OCR dependencies (safe for /health)."""
+    binary = _resolve_tesseract_cmd()
+    langs: List[str] = []
+    available = False
+    if pytesseract is not None and Image is not None and binary:
+        try:
+            pytesseract.get_tesseract_version()
+            available = True
+            langs = sorted(l for l in pytesseract.get_languages(config="") if l != "osd")
+        except Exception:
+            available = False
+    return {
+        "tesseract_available": available,
+        "tesseract_languages": langs,
+        "pillow_available": Image is not None,
+        "pytesseract_available": pytesseract is not None,
+    }
 
 
 @dataclass
@@ -59,6 +98,7 @@ class OcrProvider(Protocol):
 def _tesseract_langs() -> str:
     if pytesseract is None:
         return "eng"
+    _resolve_tesseract_cmd()
     try:
         langs = set(pytesseract.get_languages(config=""))
         # Order matters in Tesseract 5: eng+hin preserves Latin digits/IDs (DOB, PIN, PAN, IFSC, Aadhaar)
@@ -126,6 +166,7 @@ class TesseractOcrProvider:
                 self.name,
                 ["Local OCR libraries (Pillow/pytesseract) are not installed."],
             )
+        _resolve_tesseract_cmd()
         try:
             pytesseract.get_tesseract_version()
         except Exception:

@@ -28,7 +28,7 @@
 | `DEFAULT_AGENT_PASSWORD` | Yes | dev default (blocked in prod) | Bootstrap admin password (`>= 10` chars) |
 | `ADMIN_CRON_KEY` | Yes | dev default (blocked in prod) | Secret (`>= 16` chars) for `X-Admin-Key` cron/metrics calls |
 | `GEMINI_API_KEY` | Optional | *(empty)* | Gemini API key for AI discovery/mapping/explanations |
-| `GEMINI_MODEL` | No | `gemini-2.0-flash` | Gemini model ID |
+| `GEMINI_MODEL` | No | `gemini-3.5-flash-lite` | Gemini model ID (`gemini-2.0-flash` was retired June 2026) |
 | `GEMINI_MAX_DAILY_CALLS` | No | `500` | Daily cost-control cap on non-cached Gemini calls |
 | `GEMINI_CACHE_TTL_SECONDS` | No | `3600` | TTL for safe non-personal response cache |
 | `GEMINI_TIMEOUT_SECONDS` | No | `12.0` | HTTP timeout for Gemini calls |

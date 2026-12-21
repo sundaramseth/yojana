@@ -31,7 +31,16 @@ const DOC_META = {
   domicile_certificate: { hi: 'निवास प्रमाण पत्र', en: 'Domicile Certificate', dim: '≤ 1600px • JPG/PNG/PDF' },
   bank_passbook: { hi: 'बैंक पासबुक', en: 'Bank Passbook', dim: '≤ 1600px • JPG/PNG/PDF' },
   samagra_id: { hi: 'समग्र आईडी', en: 'Samagra ID', dim: '≤ 1600px • JPG/PNG/PDF' },
+  pan_card: { hi: 'पैन कार्ड', en: 'PAN Card', dim: '≤ 1600px • JPG/PNG/PDF' },
+  ration_card: { hi: 'राशन कार्ड', en: 'Ration Card', dim: '≤ 1600px • JPG/PNG/PDF' },
+  ration_card_or_samagra: { hi: 'राशन कार्ड या समग्र आईडी', en: 'Ration Card or Samagra ID', dim: '≤ 1600px • JPG/PNG/PDF' },
+  education_marksheets: { hi: 'शिक्षा मार्कशीट', en: 'Education Marksheets', dim: '≤ 1600px • JPG/PNG/PDF' },
+  land_khatauni: { hi: 'भूमि खतौनी / खसरा', en: 'Land Khatauni / Record', dim: '≤ 1600px • JPG/PNG/PDF' },
+  address_proof: { hi: 'पता प्रमाण पत्र', en: 'Address Proof', dim: '≤ 1600px • JPG/PNG/PDF' },
+  signature: { hi: 'हस्ताक्षर', en: 'Signature', dim: '≤ 1000px • JPG/PNG' },
 };
+
+const NON_FILE_REQUIREMENTS = new Set(['mobile_number', 'mobile', 'phone_number', 'phone', 'email']);
 
 function getDocLabel(docKey, lang) {
   const meta = DOC_META[docKey];
@@ -77,9 +86,9 @@ export default function ApplyWizardModal({
   const rawReqDocs = scheme.required_documents?.length
     ? scheme.required_documents
     : ['aadhaar_card'];
-  const requiredDocs = rawReqDocs.flatMap((d) =>
-    d === 'aadhaar_card' ? ['aadhaar_front', 'aadhaar_back'] : [d]
-  );
+  const requiredDocs = rawReqDocs
+    .filter((d) => !NON_FILE_REQUIREMENTS.has(String(d || '').trim().toLowerCase()))
+    .flatMap((d) => (d === 'aadhaar_card' ? ['aadhaar_front', 'aadhaar_back'] : [d]));
 
   useEffect(() => {
     api.getPaymentConfig().then(setPayConfig).catch(() => {});

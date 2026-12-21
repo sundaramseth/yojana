@@ -45,27 +45,45 @@ DEFAULT_AGENT_PHONE = os.getenv("DEFAULT_AGENT_PHONE", "9999999999").strip()
 DEFAULT_AGENT_PASSWORD = os.getenv("DEFAULT_AGENT_PASSWORD", _DEFAULT_DEV_AGENT_PASS).strip()
 ADMIN_CRON_KEY = os.getenv("ADMIN_CRON_KEY", _DEFAULT_DEV_CRON_KEY).strip()
 
+def _clean_env(name: str, default: str = "") -> str:
+    """Read env var and strip whitespace plus accidental wrapping quotes from dashboards."""
+    val = os.getenv(name, default).strip()
+    if len(val) >= 2 and ((val[0] == '"' and val[-1] == '"') or (val[0] == "'" and val[-1] == "'")):
+        val = val[1:-1].strip()
+    return val
+
+
+_RETIRED_GEMINI_MODELS = {
+    "gemini-2.0-flash": "gemini-3.5-flash-lite",
+    "gemini-2.0-flash-001": "gemini-3.5-flash-lite",
+    "gemini-2.0-flash-lite": "gemini-3.5-flash-lite",
+    "gemini-2.0-flash-lite-001": "gemini-3.5-flash-lite",
+}
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
+
 # Optional base64 32-byte key (or passphrase derived via SHA-256) for AES-256-GCM at-rest file encryption
-ENCRYPTION_KEY = os.getenv("ENCRYPTION_KEY", "").strip()
+ENCRYPTION_KEY = _clean_env("ENCRYPTION_KEY", "")
 
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.0-flash").strip()
+GEMINI_API_KEY = _clean_env("GEMINI_API_KEY", "")
+GEMINI_MODEL_CONFIGURED = _clean_env("GEMINI_MODEL", DEFAULT_GEMINI_MODEL) or DEFAULT_GEMINI_MODEL
+GEMINI_MODEL_DEPRECATED = GEMINI_MODEL_CONFIGURED in _RETIRED_GEMINI_MODELS
+GEMINI_MODEL = _RETIRED_GEMINI_MODELS.get(GEMINI_MODEL_CONFIGURED, GEMINI_MODEL_CONFIGURED)
 
-MERCHANT_UPI_ID = os.getenv("MERCHANT_UPI_ID", "your-upi-id@okicici").strip()
-MERCHANT_NAME = os.getenv("MERCHANT_NAME", "Yojana Sahayak").strip()
-MERCHANT_QR_URL = os.getenv("MERCHANT_QR_URL", "").strip()
+MERCHANT_UPI_ID = _clean_env("MERCHANT_UPI_ID", "your-upi-id@okicici")
+MERCHANT_NAME = _clean_env("MERCHANT_NAME", "Yojana Sahayak")
+MERCHANT_QR_URL = _clean_env("MERCHANT_QR_URL", "")
 AGENT_ASSIST_FEE_INR = int(os.getenv("AGENT_ASSIST_FEE_INR", "50"))
 
-RAZORPAY_KEY_ID = os.getenv("RAZORPAY_KEY_ID", "").strip()
-RAZORPAY_KEY_SECRET = os.getenv("RAZORPAY_KEY_SECRET", "").strip()
-RAZORPAY_WEBHOOK_SECRET = os.getenv("RAZORPAY_WEBHOOK_SECRET", "").strip()
+RAZORPAY_KEY_ID = _clean_env("RAZORPAY_KEY_ID", "")
+RAZORPAY_KEY_SECRET = _clean_env("RAZORPAY_KEY_SECRET", "")
+RAZORPAY_WEBHOOK_SECRET = _clean_env("RAZORPAY_WEBHOOK_SECRET", "")
 
 VAULT_RETENTION_DAYS = int(os.getenv("VAULT_RETENTION_DAYS", "180"))
 ORDER_DOC_RETENTION_DAYS = int(os.getenv("ORDER_DOC_RETENTION_DAYS", "15"))
 
 # Phase 5: Separate isolated Playwright Cloud Browser Worker service
-BROWSER_WORKER_URL = os.getenv("BROWSER_WORKER_URL", "").strip().rstrip("/")
-BROWSER_WORKER_SECRET = os.getenv("BROWSER_WORKER_SECRET", "").strip()
+BROWSER_WORKER_URL = _clean_env("BROWSER_WORKER_URL", "").rstrip("/")
+BROWSER_WORKER_SECRET = _clean_env("BROWSER_WORKER_SECRET", "")
 BROWSER_SESSION_TTL_SECONDS = int(os.getenv("BROWSER_SESSION_TTL_SECONDS", "900"))
 BROWSER_WORKER_TIMEOUT_SECONDS = float(os.getenv("BROWSER_WORKER_TIMEOUT_SECONDS", "30.0"))
 

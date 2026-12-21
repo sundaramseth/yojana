@@ -23,6 +23,19 @@ def _gemini_headers() -> Dict[str, str]:
     }
 
 
+def _extract_gemini_error(resp: httpx.Response) -> str:
+    try:
+        err = resp.json().get("error")
+        if isinstance(err, dict):
+            return str(err.get("message") or "")[:200]
+    except Exception:
+        pass
+    return ""
+
+
+_NON_FILE_REQUIREMENTS = {"mobile_number", "mobile", "phone_number", "phone", "email"}
+
+
 def build_form_assistant_plan(
     scheme: Dict[str, Any],
     profile: Dict[str, Any],
@@ -92,7 +105,11 @@ def build_form_assistant_plan(
             "hint": "फॉर्म के occupation ड्रॉपडाउन में चुनें" if lang == "hi" else "Select in occupation dropdown",
         })
 
-    docs = [d.replace("_", " ").title() for d in (scheme.get("required_documents") or [])]
+    docs = [
+        d.replace("_", " ").title()
+        for d in (scheme.get("required_documents") or [])
+        if str(d).strip().lower() not in _NON_FILE_REQUIREMENTS
+    ]
     steps = list(scheme.get("self_fill_steps_hi") or [])
     if not steps:
         steps = [
@@ -131,6 +148,11 @@ def build_form_assistant_plan(
                     if extra_tips:
                         steps.extend(extra_tips[:2])
                         powered_by = "Gemini AI + Yojana Guided Assistant"
+                else:
+                    logger.warning(
+                        "Gemini tip generation non-200",
+                        extra={"extra_fields": {"status_code": r.status_code, "model": config.GEMINI_MODEL, "error": _extract_gemini_error(r)}},
+                    )
         except Exception:
             logger.warning("Gemini tip generation failed; returning guided fallback")
 
@@ -250,23 +272,28 @@ def check_live_scheme_updates(existing_ids: Optional[List[str]] = None) -> Dict[
         "self_fill_steps_hi (array of 3 short Hindi strings)."
     )
 
-    payload = {
+    payload: Dict[str, Any] = {
         "contents": [{"parts": [{"text": prompt}]}],
         "tools": [{"google_search": {}}],
-        "generationConfig": {"temperature": 0.2},
     }
+    if config.GEMINI_MODEL.startswith(("gemini-1.", "gemini-2.")):
+        payload["generationConfig"] = {"temperature": 0.2}
 
     try:
         with httpx.Client(timeout=25.0) as client:
             r = client.post(_gemini_endpoint(), headers=_gemini_headers(), json=payload)
             if r.status_code != 200:
-                logger.warning("Gemini scheme sync returned non-200", extra={"extra_fields": {"status_code": r.status_code}})
+                err_msg = _extract_gemini_error(r)
+                logger.warning(
+                    "Gemini scheme sync returned non-200",
+                    extra={"extra_fields": {"status_code": r.status_code, "model": config.GEMINI_MODEL, "error": err_msg}},
+                )
                 return {
                     "ok": False,
                     "configured": True,
                     "fetched_count": 0,
                     "saved_count": 0,
-                    "message": f"Gemini API returned status {r.status_code}. Please check API key / quota.",
+                    "message": f"Gemini API returned status {r.status_code}" + (f": {err_msg}" if err_msg else ". Please check API key / quota."),
                     "suggestions": [],
                 }
             data = r.json()
@@ -344,7 +371,7 @@ def verify_document_with_ai(
         "Do NOT repeat or transcribe any Aadhaar number, PAN number, or bank account number in your response. "
         "Mark valid=false if it is clearly a different document, blank, extremely blurry, or wrong side of Aadhaar."
     )
-    payload = {
+    payload: Dict[str, Any] = {
         "contents": [
             {
                 "parts": [
@@ -353,12 +380,18 @@ def verify_document_with_ai(
                 ]
             }
         ],
-        "generationConfig": {"temperature": 0.1},
     }
+    if config.GEMINI_MODEL.startswith(("gemini-1.", "gemini-2.")):
+        payload["generationConfig"] = {"temperature": 0.1}
     try:
         with httpx.Client(timeout=15.0) as client:
             r = client.post(_gemini_endpoint(), headers=_gemini_headers(), json=payload)
             if r.status_code != 200:
+                err_msg = _extract_gemini_error(r)
+                logger.warning(
+                    "Gemini document check non-200",
+                    extra={"extra_fields": {"status_code": r.status_code, "model": config.GEMINI_MODEL, "error": err_msg}},
+                )
                 return {
                     "checked": False,
                     "valid": True,
@@ -449,6 +482,11 @@ def chat_with_scheme_ai(
                 text = "\n".join(p.get("text", "") for p in parts if p.get("text")).strip()
                 if text:
                     return {"reply": text, "powered_by": "gemini"}
+            else:
+                logger.warning(
+                    "Gemini chat non-200",
+                    extra={"extra_fields": {"status_code": r.status_code, "model": config.GEMINI_MODEL, "error": _extract_gemini_error(r)}},
+                )
     except Exception:
         logger.warning("Gemini chat request failed; returning fallback")
     return {

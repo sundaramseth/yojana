@@ -53,6 +53,7 @@ export default function TrackSection({ initialOrder, userToken = '', lang, t }) 
   const [submittingUtr, setSubmittingUtr] = useState(false);
   const [razorpayBusy, setRazorpayBusy] = useState(false);
   const [schemeReqDocs, setSchemeReqDocs] = useState([]);
+  const [schemeSteps, setSchemeSteps] = useState([]);
   const [showAiPanel, setShowAiPanel] = useState(false);
 
   useEffect(() => {
@@ -254,18 +255,24 @@ export default function TrackSection({ initialOrder, userToken = '', lang, t }) 
   useEffect(() => {
     if (!order?.scheme_id) {
       setSchemeReqDocs([]);
+      setSchemeSteps([]);
       return;
     }
+    const nonFile = new Set(['mobile_number', 'mobile', 'phone_number', 'phone', 'email']);
     api
       .getSchemeDetail(order.scheme_id)
       .then((s) => {
         const raw = s?.required_documents || [];
-        const expanded = raw.flatMap((d) =>
-          d === 'aadhaar_card' ? ['aadhaar_front', 'aadhaar_back'] : [d]
-        );
+        const expanded = raw
+          .filter((d) => !nonFile.has(String(d || '').trim().toLowerCase()))
+          .flatMap((d) => (d === 'aadhaar_card' ? ['aadhaar_front', 'aadhaar_back'] : [d]));
         setSchemeReqDocs(expanded);
+        setSchemeSteps(Array.isArray(s?.self_fill_steps_hi) ? s.self_fill_steps_hi : []);
       })
-      .catch(() => setSchemeReqDocs([]));
+      .catch(() => {
+        setSchemeReqDocs([]);
+        setSchemeSteps([]);
+      });
   }, [order?.scheme_id]);
 
   const currentIdx = order ? (STEP_INDEX[order.status] ?? 0) : 0;
@@ -578,6 +585,13 @@ export default function TrackSection({ initialOrder, userToken = '', lang, t }) 
           <BrowserSessionPanel
             trackingCode={order.tracking_code}
             officialUrl={order.official_url || ''}
+            guidedSteps={schemeSteps}
+            citizenProfile={{
+              name: order.citizen_name,
+              phone: order.citizen_phone,
+              state_code: order.state_code,
+              district: order.district,
+            }}
             userToken={userToken}
             lang={lang}
           />

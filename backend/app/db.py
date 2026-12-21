@@ -1093,12 +1093,33 @@ def _hydrate_orders_batch(conn, rows: List[Dict[str, Any]]) -> List[Dict[str, An
         res["logs"] = logs_by_order.get(oid, [])
         res["documents"] = docs_by_order.get(oid, [])
         res["receipt"] = receipt_by_order.get(oid)
-        res["workflow_status"] = res.get("workflow_status") or (
-            "PAYMENT_PENDING" if res["mode"] == "AGENT_PAID" and res["payment_status"] == "PENDING"
-            else "PAYMENT_SUCCESSFUL" if res["payment_status"] == "PAID" and res["status"] in ("SUBMITTED", "DOCS_CHECKED", "FILLING")
-            else "SUBMITTED" if res["status"] == "COMPLETED"
-            else "DRAFT"
-        )
+        raw_ws = (res.get("workflow_status") or "").strip().upper()
+        portal_ok = bool(res.get("portal_confirmed", False)) or bool((res.get("portal_reference_no") or "").strip())
+        if not raw_ws or raw_ws == "DRAFT":
+            if res["payment_status"] == "PAID":
+                if res["status"] == "COMPLETED" and portal_ok:
+                    computed_ws = "SUBMITTED"
+                elif res["status"] == "OTP_REQUIRED":
+                    computed_ws = "USER_REVIEW_REQUIRED"
+                elif res["status"] == "FILLING":
+                    computed_ws = "FORM_FILLING"
+                else:
+                    computed_ws = "PAYMENT_SUCCESSFUL"
+            elif res["mode"] == "AGENT_PAID" and res["payment_status"] in ("PENDING", "FAILED", "VERIFICATION_PENDING"):
+                computed_ws = "PAYMENT_PENDING"
+            elif res["status"] == "COMPLETED" and portal_ok:
+                computed_ws = "SUBMITTED"
+            elif res["status"] == "OTP_REQUIRED":
+                computed_ws = "USER_REVIEW_REQUIRED"
+            elif res["status"] == "FILLING":
+                computed_ws = "FORM_FILLING"
+            elif res["mode"] == "SELF_FREE":
+                computed_ws = "READY_FOR_APPLICATION"
+            else:
+                computed_ws = "DRAFT"
+            res["workflow_status"] = computed_ws
+        else:
+            res["workflow_status"] = raw_ws
         res["refund_status"] = res.get("refund_status") or "NONE"
         res["portal_confirmed"] = bool(res.get("portal_confirmed", False))
         from .services.workflow_status import compute_pending_actions as _pending_fn
@@ -1218,15 +1239,16 @@ def create_order(payload: Dict[str, Any], authenticated_user_id: Optional[str] =
             else "मैनुअल (₹0) आवेदन आपके प्रोफाइल में सेव हो गया है। AI गाइड से आप सीधे .gov.in पर फॉर्म भर सकते हैं।"
         )
 
+        init_workflow_status = "PAYMENT_PENDING" if is_paid_mode else "READY_FOR_APPLICATION"
         _execute(
             conn,
             """
             INSERT INTO orders (
                 id, tracking_code, scheme_id, user_id, citizen_name, citizen_phone,
                 state_code, district, mode, application_channel, fee_inr, payment_status, upi_utr,
-                status, assigned_agent_id, notes_hi, dpdp_consent, expires_at,
+                status, workflow_status, assigned_agent_id, notes_hi, dpdp_consent, expires_at,
                 created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 order_id,
@@ -1243,6 +1265,7 @@ def create_order(payload: Dict[str, Any], authenticated_user_id: Optional[str] =
                 payment_status,
                 None,
                 "SUBMITTED",
+                init_workflow_status,
                 None,
                 payload.get("notes_hi"),
                 _bool_val(bool(payload["dpdp_consent"])),
@@ -1767,6 +1790,7 @@ def verify_order_payment(tracking_code: str, agent_id: str, verified: bool, note
     now = _now_iso()
     new_pay_status = "PAID" if verified else "PENDING"
     new_status = "FILLING" if verified and order["status"] in ("SUBMITTED", "DOCS_CHECKED") else order["status"]
+    new_workflow_status = "PAYMENT_SUCCESSFUL" if verified else "PAYMENT_PENDING"
     msg = note_hi or (
         "₹50 UPI पेमेंट वेरिफाई हो गया है। फॉर्म भरने की प्रक्रिया शुरू।"
         if verified
@@ -1775,8 +1799,8 @@ def verify_order_payment(tracking_code: str, agent_id: str, verified: bool, note
     with _ConnCtx() as conn:
         _execute(
             conn,
-            "UPDATE orders SET payment_status = ?, status = ?, assigned_agent_id = ?, updated_at = ? WHERE tracking_code = ?",
-            (new_pay_status, new_status, agent_id, now, order["tracking_code"]),
+            "UPDATE orders SET payment_status = ?, status = ?, workflow_status = ?, assigned_agent_id = ?, updated_at = ? WHERE tracking_code = ?",
+            (new_pay_status, new_status, new_workflow_status, agent_id, now, order["tracking_code"]),
         )
         _execute(
             conn,
@@ -1796,13 +1820,27 @@ def update_order_status(tracking_code: str, status: str, message_hi: str, agent_
     if status not in allowed:
         raise ValueError(f"स्थिति '{order['status']}' से '{status}' में बदलाव की अनुमति नहीं है।")
 
+    portal_ok = bool(order.get("portal_confirmed", False)) or bool((order.get("portal_reference_no") or "").strip())
+    if status == "FILLING":
+        new_ws = "FORM_FILLING"
+    elif status == "OTP_REQUIRED":
+        new_ws = "USER_REVIEW_REQUIRED"
+    elif status == "COMPLETED":
+        new_ws = "SUBMITTED" if portal_ok else "USER_REVIEW_REQUIRED"
+    elif status == "REJECTED":
+        new_ws = "MANUAL_ASSISTANCE_REQUIRED"
+    elif status == "DOCS_CHECKED":
+        new_ws = "PAYMENT_SUCCESSFUL" if order.get("payment_status") == "PAID" else "READY_FOR_APPLICATION"
+    else:
+        new_ws = order.get("workflow_status") or ("PAYMENT_PENDING" if order.get("mode") == "AGENT_PAID" and order.get("payment_status") != "PAID" else "READY_FOR_APPLICATION")
+
     now = _now_iso()
     expires_at = (_now() + timedelta(days=config.ORDER_DOC_RETENTION_DAYS)).isoformat() if status == "COMPLETED" else order["expires_at"]
     with _ConnCtx() as conn:
         _execute(
             conn,
-            "UPDATE orders SET status = ?, assigned_agent_id = ?, expires_at = ?, updated_at = ? WHERE tracking_code = ?",
-            (status, agent_id, expires_at, now, order["tracking_code"]),
+            "UPDATE orders SET status = ?, workflow_status = ?, assigned_agent_id = ?, expires_at = ?, updated_at = ? WHERE tracking_code = ?",
+            (status, new_ws, agent_id, expires_at, now, order["tracking_code"]),
         )
         if status == "COMPLETED":
             _execute(
@@ -1815,7 +1853,7 @@ def update_order_status(tracking_code: str, status: str, message_hi: str, agent_
             "INSERT INTO order_logs (id, order_id, status, message_hi, created_at) VALUES (?, ?, ?, ?, ?)",
             (str(uuid.uuid4()), order["id"], status, f"[{agent_name}] {message_hi}", now),
         )
-        _log_audit(conn, "agent", agent_id, "UPDATE_STATUS", order["tracking_code"], {"status": status})
+        _log_audit(conn, "agent", agent_id, "UPDATE_STATUS", order["tracking_code"], {"status": status, "workflow_status": new_ws})
         conn.commit()
     return get_order_by_tracking(order["tracking_code"])
 

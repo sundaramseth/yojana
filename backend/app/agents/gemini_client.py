@@ -241,18 +241,24 @@ class GeminiService:
         if untrusted_context:
             full_user_prompt += "\n\n" + wrap_untrusted(untrusted_context)
 
+        gen_config: Dict[str, Any] = {}
+        # Gemini 3.5+ / 4.x models deprecate temperature/top_p
+        if config.GEMINI_MODEL.startswith(("gemini-1.", "gemini-2.")):
+            gen_config["temperature"] = temperature
         payload: Dict[str, Any] = {
             "system_instruction": {"parts": [{"text": _SYSTEM_SAFETY_PREAMBLE}]},
             "contents": [{"parts": [{"text": full_user_prompt}]}],
-            "generationConfig": {"temperature": temperature},
         }
         if use_search_grounding:
             payload["tools"] = [{"google_search": {}}]
         else:
-            payload["generationConfig"]["responseMimeType"] = "application/json"
+            gen_config["responseMimeType"] = "application/json"
+        if gen_config:
+            payload["generationConfig"] = gen_config
 
         start = time.perf_counter()
         last_status = "ERROR"
+        last_error_msg = ""
         for attempt in range(MAX_RETRIES + 1):
             try:
                 status_code, data = self._call_http(payload, timeout)
@@ -275,6 +281,9 @@ class GeminiService:
                     return validated, meta
 
                 last_status = f"HTTP_{status_code}"
+                err_obj = data.get("error") if isinstance(data, dict) else None
+                if isinstance(err_obj, dict):
+                    last_error_msg = str(err_obj.get("message") or "")[:200]
                 if status_code not in (429, 500, 502, 503, 504) or attempt >= MAX_RETRIES:
                     break
                 time.sleep(0.25 * (2**attempt))
@@ -289,9 +298,19 @@ class GeminiService:
 
         latency_ms = int((time.perf_counter() - start) * 1000)
         meta["status"] = last_status
+        if last_error_msg:
+            meta["error"] = last_error_msg
         logger.warning(
             "Gemini structured call fallback",
-            extra={"extra_fields": {"agent": agent_name, "operation": operation, "status": last_status}},
+            extra={
+                "extra_fields": {
+                    "agent": agent_name,
+                    "operation": operation,
+                    "model": config.GEMINI_MODEL,
+                    "status": last_status,
+                    "error": last_error_msg,
+                }
+            },
         )
         _record_usage(agent_name, operation, config.GEMINI_MODEL, False, 0, 0, latency_ms, last_status)
         return None, meta

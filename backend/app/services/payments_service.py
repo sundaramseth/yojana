@@ -62,11 +62,40 @@ def create_razorpay_order_for_application(order: Dict[str, Any]) -> Dict[str, An
         raise HTTPException(status_code=502, detail="पेमेंट गेटवे से संपर्क नहीं हो सका।")
 
     if resp.status_code not in (200, 201):
+        err_code = ""
+        err_desc = ""
+        try:
+            err_body = resp.json().get("error") or {}
+            if isinstance(err_body, dict):
+                err_code = str(err_body.get("code") or "")[:64]
+                err_desc = str(err_body.get("description") or "")[:200]
+        except Exception:
+            err_desc = ""
+        # Never log or leak API keys or raw secrets
         logger.error(
             "Razorpay order creation failed",
-            extra={"extra_fields": {"status_code": resp.status_code, "tracking_code": order["tracking_code"]}},
+            extra={
+                "extra_fields": {
+                    "status_code": resp.status_code,
+                    "error_code": err_code,
+                    "error_description": err_desc,
+                    "tracking_code": order["tracking_code"],
+                }
+            },
         )
-        raise HTTPException(status_code=502, detail="Razorpay ऑर्डर बनाने में समस्या आई।")
+        if resp.status_code == 401:
+            detail = (
+                "Razorpay authentication failed (HTTP 401). "
+                "Please verify RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET in Render match "
+                "(no extra quotes/spaces, same test/live mode)."
+            )
+            if err_desc:
+                detail = f"{detail} ({err_desc})"
+            raise HTTPException(status_code=502, detail=detail)
+        detail = f"Razorpay ऑर्डर बनाने में समस्या आई (HTTP {resp.status_code})"
+        if err_desc:
+            detail = f"{detail}: {err_desc}"
+        raise HTTPException(status_code=502, detail=detail)
 
     data = resp.json()
     db.create_payment_transaction(
