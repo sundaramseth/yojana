@@ -60,6 +60,8 @@ async def razorpay_webhook(
 ):
     raw_body = await request.body()
     if not payments_service.verify_webhook_signature(raw_body, x_razorpay_signature or ""):
+        from ..observability import metrics_store
+        metrics_store.record_webhook_error()
         raise HTTPException(status_code=400, detail="Invalid Razorpay webhook signature.")
 
     try:
@@ -72,7 +74,6 @@ async def razorpay_webhook(
     if event_id and not db.mark_webhook_event_processed(event_id, event_type):
         return {"ok": True, "duplicate": True}
 
-    from pydantic import BaseModel, Field as _Field
     from ..services import phase7_db
 
     if event_type in ("payment.captured", "order.paid"):

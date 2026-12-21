@@ -65,12 +65,17 @@ async def request_context_and_security_headers(request: Request, call_next):
         duration_ms = round((time.perf_counter() - start) * 1000, 1)
         request_id_var.reset(token)
 
+    from .observability import metrics_store
+
     response.headers["X-Request-Id"] = req_id
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
     if config.is_production():
         response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+
+    metrics_store.record_request(response.status_code, duration_ms)
 
     if not request.url.path.startswith("/health"):
         logger.info(

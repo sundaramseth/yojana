@@ -252,3 +252,40 @@ def admin_audit_logs(
     _admin: Dict = Depends(require_admin_or_cron_key),
 ):
     return phase7_db.list_audit_logs(limit=limit)
+
+
+@router.get("/metrics")
+def admin_metrics(_admin: Dict = Depends(require_admin_or_cron_key)):
+    from ..agents import gemini_client
+    from ..observability import evaluate_alerts, metrics_store
+    from ..routers import browser_sessions as browser_router_mod
+    from ..services.browser_worker_client import WorkerClientError
+
+    db_ok = db.ping_db()
+    m = metrics_store.snapshot()
+    ov = phase7_db.get_admin_overview()
+    ai_usage = gemini_client.get_usage_summary()
+
+    worker_info: Dict[str, Any] = {"configured": browser_router_mod.browser_worker_client.is_configured(), "ok": False}
+    if worker_info["configured"]:
+        try:
+            worker_info.update(browser_router_mod.browser_worker_client.health())
+        except WorkerClientError as exc:
+            worker_info["error"] = exc.message
+
+    alerts = evaluate_alerts(
+        db_ok=db_ok,
+        metrics=m,
+        failed_payments=int(ov["payments"]["failed_count"]),
+        pending_refunds=int(ov["payments"]["pending_refund_requests"]),
+        open_tickets=int(ov["open_support_requests"]),
+    )
+    return {
+        "ok": db_ok and not any(a["severity"] == "CRITICAL" for a in alerts),
+        "database_ok": db_ok,
+        "http": m,
+        "payments": ov["payments"],
+        "ai_usage": ai_usage,
+        "browser_worker": worker_info,
+        "alerts": alerts,
+    }

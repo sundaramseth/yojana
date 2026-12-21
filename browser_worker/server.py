@@ -6,11 +6,14 @@ Security notes:
 - Browser remote debugging ports are NEVER opened or exposed.
 """
 
+import json
 import logging
+import time
+import uuid
 from contextlib import asynccontextmanager
 from typing import Dict, List, Literal, Optional
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Response
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
@@ -43,6 +46,27 @@ app = FastAPI(
     redoc_url=None,
     lifespan=lifespan,
 )
+
+
+@app.middleware("http")
+async def worker_structured_logging(request: Request, call_next):
+    req_id = request.headers.get("X-Request-Id") or str(uuid.uuid4())[:12]
+    start = time.perf_counter()
+    response = await call_next(request)
+    dur_ms = round((time.perf_counter() - start) * 1000, 1)
+    response.headers["X-Request-Id"] = req_id
+    # Never log request bodies, cookies, OTPs, CAPTCHA text, or screenshots
+    logger.info(
+        json.dumps({
+            "service": "browser-worker",
+            "request_id": req_id,
+            "method": request.method,
+            "path": request.url.path,
+            "status_code": response.status_code,
+            "duration_ms": dur_ms,
+        })
+    )
+    return response
 
 
 @app.exception_handler(WorkerError)

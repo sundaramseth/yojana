@@ -124,10 +124,15 @@
   banner.id = 'yojana-sahayak-banner';
   banner.style.cssText =
     'position:fixed;top:14px;right:14px;z-index:2147483647;background:#1d4ed8;color:#fff;padding:12px 16px;border-radius:12px;font-family:system-ui,sans-serif;font-size:13px;box-shadow:0 10px 25px rgba(0,0,0,0.2);max-width:300px;line-height:1.4;';
-  banner.innerHTML =
+  const strong = document.createElement('strong');
+  strong.textContent = filledCount > 0 ? '✅ Yojana Sahayak AI: ' : 'Yojana Sahayak AI: ';
+  banner.appendChild(strong);
+  const msg = document.createTextNode(
     filledCount > 0
-      ? `<strong>✅ Yojana Sahayak AI:</strong> ${filledCount} फील्ड्स ऑटो-फिल हुए। कृपया जानकारी जाँचें, <strong>CAPTCHA / OTP</strong> खुद डालें और Submit करें।`
-      : `<strong>Yojana Sahayak AI:</strong> इस पेज पर ऑटो-फिल करने लायक कोई खाली बॉक्स नहीं मिला।`;
+      ? `${filledCount} फील्ड्स ऑटो-फिल हुए। कृपया जानकारी जाँचें, CAPTCHA / OTP खुद डालें और Submit करें।`
+      : 'इस पेज पर ऑटो-फिल करने लायक कोई खाली बॉक्स नहीं मिला।'
+  );
+  banner.appendChild(msg);
   const closeBtn = document.createElement('button');
   closeBtn.textContent = '×';
   closeBtn.style.cssText =

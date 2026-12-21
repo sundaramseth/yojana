@@ -53,3 +53,17 @@ services:
         sync: false
       - key: RAZORPAY_WEBHOOK_SECRET
         sync: false
+      - key: GEMINI_MAX_DAILY_CALLS
+        value: "500"
+      - key: GEMINI_CACHE_TTL_SECONDS
+        value: "3600"
+      - key: GEMINI_TIMEOUT_SECONDS
+        value: "12"
+      - key: BROWSER_WORKER_URL
+        sync: false
+      - key: BROWSER_WORKER_SECRET
+        sync: false
+      - key: BROWSER_SESSION_TTL_SECONDS
+        value: "900"
+      - key: BROWSER_WORKER_TIMEOUT_SECONDS
+        value: "30"

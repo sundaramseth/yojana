@@ -121,6 +121,8 @@ def validate_runtime_config() -> List[str]:
             warnings.append("ENCRYPTION_KEY is not set; app-level AES-256-GCM file encryption is disabled.")
         if RAZORPAY_KEY_ID and not RAZORPAY_KEY_SECRET:
             errors.append("RAZORPAY_KEY_SECRET is required when RAZORPAY_KEY_ID is set.")
+        if BROWSER_WORKER_URL and len(BROWSER_WORKER_SECRET) < 24:
+            errors.append("BROWSER_WORKER_SECRET (>= 24 chars) is required when BROWSER_WORKER_URL is configured in production.")
     else:
         if JWT_SECRET == _DEFAULT_DEV_JWT_SECRET:
             warnings.append("Using development JWT_SECRET default.")
