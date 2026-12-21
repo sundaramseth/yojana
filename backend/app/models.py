@@ -355,8 +355,11 @@ class CitizenOrderSummary(BaseModel):
     scheme_name_hi: Optional[str] = None
     scheme_name_en: Optional[str] = None
     status: str
+    workflow_status: str = "DRAFT"
     mode: str
     payment_status: str
+    refund_status: str = "NONE"
+    portal_reference_no: Optional[str] = None
     created_at: str
 
 
@@ -454,6 +457,10 @@ class OrderOut(BaseModel):
     upi_utr: Optional[str] = None
     upi_intent_url: Optional[str] = None
     status: str
+    workflow_status: str = "DRAFT"
+    refund_status: str = "NONE"
+    portal_confirmed: bool = False
+    pending_actions: List[Dict[str, str]] = []
     assigned_agent_id: Optional[str] = None
     notes_hi: Optional[str] = None
     portal_reference_no: Optional[str] = None

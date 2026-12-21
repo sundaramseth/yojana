@@ -12,6 +12,7 @@ import {
   UserCheck,
 } from 'lucide-react';
 import { api } from '../api';
+import AdminConsolePanels from './AdminConsolePanels';
 
 const QUEUE_TABS = [
   { id: 'PENDING_PAY', labelHi: 'पेमेंट जाँच', labelEn: 'Pending Payment Check' },
@@ -213,6 +214,9 @@ export default function AgentDashboard({ lang, t }) {
           <LogOut className="w-4 h-4" /> {t('logoutBtn')}
         </button>
       </div>
+
+      {/* Phase 7 RBAC Admin Console (strictly visible to admin role) */}
+      {agentInfo?.role === 'admin' && <AdminConsolePanels token={token} lang={lang} />}
 
       {/* Queue Tabs */}
       <div className="flex flex-wrap gap-2">

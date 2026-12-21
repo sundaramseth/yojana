@@ -594,6 +594,21 @@ export default function UserProfile({
                         ? `कागज़ अपलोड: ${ord.documents?.length || 0}`
                         : `Docs: ${ord.documents?.length || 0}`}
                     </span>
+                    {ord.workflow_status && (
+                      <span className="px-2 py-0.5 rounded bg-blue-50 text-[#1D4ED8] border border-blue-200 font-mono font-semibold">
+                        {ord.workflow_status}
+                      </span>
+                    )}
+                    {ord.refund_status && ord.refund_status !== 'NONE' && (
+                      <span className="px-2 py-0.5 rounded bg-amber-50 text-amber-900 border border-amber-300 font-mono font-semibold">
+                        Refund: {ord.refund_status}
+                      </span>
+                    )}
+                    {ord.portal_reference_no && (
+                      <span className="px-2 py-0.5 rounded bg-green-50 text-[#15803D] border border-green-200 font-mono font-semibold">
+                        Ref: {ord.portal_reference_no}
+                      </span>
+                    )}
                   </div>
 
                   <div className="flex flex-wrap gap-2 pt-2 border-t border-[#E2E8F0]">

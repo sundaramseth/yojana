@@ -418,12 +418,14 @@ def init_db() -> None:
                 """,
             )
             from .services import browser_sessions_db as _browser_db
+            from .services import phase7_db as _phase7_db
             from .services import vault_db as _vault_db
             from .agents import orchestrator as _orch
 
             _vault_db.init_vault_intelligence_schema(conn)
             _orch.init_agent_schema(conn)
             _browser_db.init_browser_schema(conn)
+            _phase7_db.init_phase7_schema(conn)
         else:
             # Non-destructive Postgres bootstrap aligned with supabase/migrations/*.sql
             migrations_dir = os.path.join(
@@ -436,6 +438,7 @@ def init_db() -> None:
                 "0002_document_intelligence.sql",
                 "0003_ai_agents_and_orchestration.sql",
                 "0004_cloud_browser_sessions.sql",
+                "0005_payments_tracking_and_support.sql",
             ):
                 sql_path = os.path.join(migrations_dir, fname)
                 if os.path.exists(sql_path):
@@ -1090,6 +1093,16 @@ def _hydrate_orders_batch(conn, rows: List[Dict[str, Any]]) -> List[Dict[str, An
         res["logs"] = logs_by_order.get(oid, [])
         res["documents"] = docs_by_order.get(oid, [])
         res["receipt"] = receipt_by_order.get(oid)
+        res["workflow_status"] = res.get("workflow_status") or (
+            "PAYMENT_PENDING" if res["mode"] == "AGENT_PAID" and res["payment_status"] == "PENDING"
+            else "PAYMENT_SUCCESSFUL" if res["payment_status"] == "PAID" and res["status"] in ("SUBMITTED", "DOCS_CHECKED", "FILLING")
+            else "SUBMITTED" if res["status"] == "COMPLETED"
+            else "DRAFT"
+        )
+        res["refund_status"] = res.get("refund_status") or "NONE"
+        res["portal_confirmed"] = bool(res.get("portal_confirmed", False))
+        from .services.workflow_status import compute_pending_actions as _pending_fn
+        res["pending_actions"] = _pending_fn(res)
         res["duplicate_reused"] = False
         res["order_token"] = None
         results.append(res)
@@ -1707,7 +1720,7 @@ def mark_payment_verified_gateway(
 
         _execute(
             conn,
-            "UPDATE orders SET payment_status = 'PAID', status = 'FILLING', upi_utr = ?, updated_at = ? WHERE tracking_code = ?",
+            "UPDATE orders SET payment_status = 'PAID', status = 'FILLING', workflow_status = 'PAYMENT_SUCCESSFUL', upi_utr = ?, updated_at = ? WHERE tracking_code = ?",
             (payment_ref, now, order["tracking_code"]),
         )
         _execute(

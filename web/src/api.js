@@ -477,4 +477,97 @@ export const api = {
         statement_accepted: Boolean(statementAccepted),
       }),
     }),
+
+  // ================= PHASE 7: PAYMENTS, RECEIPTS, REFUNDS & SUPPORT =================
+  getPaymentDetails: (trackingCode, { token = '', orderToken = '' } = {}) =>
+    request(`/api/payments/orders/${encodeURIComponent(trackingCode)}`, {
+      headers: authHeaders({ token, orderToken: orderToken || getStoredOrderToken(trackingCode) }),
+    }),
+
+  getPaymentReceipt: (trackingCode, { token = '', orderToken = '' } = {}) =>
+    request(`/api/payments/orders/${encodeURIComponent(trackingCode)}/receipt`, {
+      headers: authHeaders({ token, orderToken: orderToken || getStoredOrderToken(trackingCode) }),
+    }),
+
+  requestPaymentRefund: (trackingCode, reason, { token = '', orderToken = '' } = {}) =>
+    request(`/api/payments/orders/${encodeURIComponent(trackingCode)}/refund-request`, {
+      method: 'POST',
+      headers: authHeaders({ token, orderToken: orderToken || getStoredOrderToken(trackingCode) }),
+      body: JSON.stringify({ reason }),
+    }),
+
+  createSupportTicket: (payload, token = '') =>
+    request('/api/support', {
+      method: 'POST',
+      headers: authHeaders({ token }),
+      body: JSON.stringify(payload),
+    }),
+
+  listMySupportTickets: (token) =>
+    request('/api/support/my', {
+      headers: authHeaders({ token }),
+    }),
+
+  // ================= PHASE 7: ADMIN DASHBOARD (RBAC) =================
+  adminOverview: (token) =>
+    request('/api/admin/overview', { headers: authHeaders({ token }) }),
+
+  adminListPayments: (status = 'ALL', token) => {
+    const qs = status && status !== 'ALL' ? `?status=${encodeURIComponent(status)}` : '';
+    return request(`/api/admin/payments${qs}`, { headers: authHeaders({ token }) });
+  },
+
+  adminProcessRefund: (refundId, payload, token) =>
+    request(`/api/admin/payments/refunds/${encodeURIComponent(refundId)}/process`, {
+      method: 'POST',
+      headers: authHeaders({ token }),
+      body: JSON.stringify(payload),
+    }),
+
+  adminListFailedApps: (token) =>
+    request('/api/admin/applications/failed', { headers: authHeaders({ token }) }),
+
+  adminUpdateWorkflowStatus: (trackingCode, payload, token) =>
+    request(`/api/admin/applications/${encodeURIComponent(trackingCode)}/workflow-status`, {
+      method: 'PATCH',
+      headers: authHeaders({ token }),
+      body: JSON.stringify(payload),
+    }),
+
+  adminListSchemes: (token) =>
+    request('/api/admin/schemes', { headers: authHeaders({ token }) }),
+
+  adminUpdateScheme: (schemeId, payload, token) =>
+    request(`/api/admin/schemes/${encodeURIComponent(schemeId)}`, {
+      method: 'PATCH',
+      headers: authHeaders({ token }),
+      body: JSON.stringify(payload),
+    }),
+
+  adminListPortals: (token) =>
+    request('/api/admin/portals', { headers: authHeaders({ token }) }),
+
+  adminUpdatePortal: (portalId, payload, token) =>
+    request(`/api/admin/portals/${encodeURIComponent(portalId)}`, {
+      method: 'PATCH',
+      headers: authHeaders({ token }),
+      body: JSON.stringify(payload),
+    }),
+
+  adminListSupport: (status = 'ALL', token) => {
+    const qs = status && status !== 'ALL' ? `?status=${encodeURIComponent(status)}` : '';
+    return request(`/api/admin/support${qs}`, { headers: authHeaders({ token }) });
+  },
+
+  adminUpdateSupport: (ticketId, payload, token) =>
+    request(`/api/admin/support/${encodeURIComponent(ticketId)}`, {
+      method: 'PATCH',
+      headers: authHeaders({ token }),
+      body: JSON.stringify(payload),
+    }),
+
+  adminAuditLogs: (token, limit = 100) =>
+    request(`/api/admin/audit-logs?limit=${encodeURIComponent(String(limit))}`, {
+      headers: authHeaders({ token }),
+    }),
 };

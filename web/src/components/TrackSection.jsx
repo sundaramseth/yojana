@@ -16,6 +16,7 @@ import { api } from '../api';
 import { loadRazorpayScript } from '../utils/razorpay';
 import AiAssistantPanel from './AiAssistantPanel';
 import BrowserSessionPanel from './BrowserSessionPanel';
+import OrderSupportAndReceipt from './OrderSupportAndReceipt';
 
 const TIMELINE_STEPS = [
   { key: 'SUBMITTED', hi: 'आवेदन प्राप्त', en: 'Submitted' },
@@ -579,6 +580,21 @@ export default function TrackSection({ initialOrder, userToken = '', lang, t }) 
             officialUrl={order.official_url || ''}
             userToken={userToken}
             lang={lang}
+          />
+
+          {/* Phase 7: Workflow Status, Pending Actions, ₹50 Receipt, Refunds & Support */}
+          <OrderSupportAndReceipt
+            order={order}
+            userToken={userToken}
+            lang={lang}
+            onOrderRefresh={() => {
+              if (order?.tracking_code) {
+                api
+                  .trackApplication(order.tracking_code, { token: userToken })
+                  .then((fresh) => setOrder(fresh))
+                  .catch(() => {});
+              }
+            }}
           />
 
           {/* Uploaded Documents + Add + DPDP Delete */}

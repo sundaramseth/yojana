@@ -34,6 +34,17 @@ def create_razorpay_order_for_application(order: Dict[str, Any]) -> Dict[str, An
         raise HTTPException(status_code=409, detail="इस आवेदन का भुगतान पहले ही पूरा हो चुका है।")
 
     amount_paise = int(order["fee_inr"]) * 100
+    from . import phase7_db
+    reusable = phase7_db.find_reusable_created_transaction(order["tracking_code"], amount_paise)
+    if reusable and reusable.get("provider_order_id"):
+        return {
+            "order_id": reusable["provider_order_id"],
+            "amount_paise": amount_paise,
+            "currency": "INR",
+            "key_id": config.RAZORPAY_KEY_ID,
+            "tracking_code": order["tracking_code"],
+        }
+
     try:
         resp = httpx.post(
             "https://api.razorpay.com/v1/orders",
